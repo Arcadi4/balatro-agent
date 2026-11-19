@@ -83,7 +83,6 @@ export async function readLiveResource(
   }
 }
 
-
 export async function readLiveResourceUri(
   bridge: BridgeClient,
   uri: string,
