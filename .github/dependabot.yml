@@ -4,6 +4,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      time: "20:00"
+      timezone: Asia/Shanghai
     groups:
       npm:
         patterns:
@@ -13,6 +16,9 @@ updates:
     directory: /
     schedule:
       interval: weekly
+      day: monday
+      time: "20:00"
+      timezone: Asia/Shanghai
     groups:
       actions:
         patterns:
