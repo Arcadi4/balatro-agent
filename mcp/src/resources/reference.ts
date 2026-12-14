@@ -25,23 +25,15 @@ export interface MarkdownResourceSpec {
   readonly title: string
   readonly description: string
   readonly markdown: string
-  /** Defaults to the version hash of this Markdown. */
-  readonly version?: string
-}
-
-function markdownVersion(...markdown: string[]): string {
-  return Bun.CryptoHasher.hash("sha256", markdown.join(""), "hex").slice(0, 8)
 }
 
 /** Builds one immutable Markdown resource with the shared static cache policy. */
 export function markdownResource(spec: MarkdownResourceSpec): ResourceDefinition {
-  const version = spec.version ?? markdownVersion(spec.markdown)
   const metadata: StaticMarkdownMetadata = {
     title: spec.title,
     description: spec.description,
     mimeType: MARKDOWN_MIME_TYPE,
     cacheHint: MARKDOWN_CACHE_HINT,
-    _meta: { version },
   }
   return {
     name: spec.name,
@@ -55,14 +47,6 @@ export function markdownResource(spec: MarkdownResourceSpec): ResourceDefinition
 
 const CARD_MODIFIERS_URI = "balatro://card_modifiers"
 
-const CARD_MODIFIERS_VERSION = markdownVersion(
-  indexMarkdown,
-  enhancementsMarkdown,
-  sealsMarkdown,
-  editionsMarkdown,
-  stickersMarkdown,
-)
-
 function cardModifierResource(
   name: string,
   slug: string,
@@ -75,7 +59,6 @@ function cardModifierResource(
     title,
     description: `Balatro card modifier reference (${title.toLowerCase()}). See ${CARD_MODIFIERS_URI} for the index.`,
     markdown,
-    version: CARD_MODIFIERS_VERSION,
   })
 }
 
@@ -87,7 +70,6 @@ const cardModifierResources: readonly ResourceDefinition[] = [
     description:
       "Balatro card modifier index: enhancement, seal, edition, and sticker rules with sub-page links.",
     markdown: indexMarkdown,
-    version: CARD_MODIFIERS_VERSION,
   }),
   cardModifierResource(
     "card_modifiers_enhancements",
