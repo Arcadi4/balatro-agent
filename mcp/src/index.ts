@@ -63,7 +63,7 @@ function createServer(bridge: BridgeClient, autoContext: boolean): McpServer {
 }
 
 async function main(): Promise<void> {
-  const bridge = new BridgeClient()
+  const bridge = new BridgeClient(packageJson.version)
   const autoContext = autoContextEnabled()
 
   const handle = serveStdio(() => createServer(bridge, autoContext), {

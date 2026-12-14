@@ -9,6 +9,9 @@ import {
   type JsonRpcResponse,
 } from "./protocol.js"
 import { discoverBridgeInstances, type BridgeInstance } from "./registry.js"
+import { logVersionMismatch, type VersionMismatch } from "./version.js"
+
+const HANDSHAKE_TIMEOUT_MS = 10_000
 
 type PendingOutcome =
   | { readonly kind: "response"; readonly response: JsonRpcResponse }
@@ -51,12 +54,17 @@ interface EstablishingSession {
   readonly establishment: Promise<void>
 }
 
-// A session owns exactly one connection: dialing, then ready.
+// A session owns exactly one connection: dialing, handshaking, then ready.
 // Closed is terminal for the session object, so a late socket event or dial
 // continuation finds a state that no longer matches and cannot revive it.
 type SessionState =
   | ({ readonly phase: "dialing" } & EstablishingSession)
-  | { readonly phase: "ready"; readonly connection: BridgeConnection }
+  | ({ readonly phase: "handshaking" } & EstablishingSession)
+  | {
+      readonly phase: "ready"
+      readonly connection: BridgeConnection
+      readonly versionWarning?: VersionMismatch
+    }
   | { readonly phase: "closed"; readonly error: BridgeError }
 
 interface BridgeSession {
@@ -121,6 +129,13 @@ export class BridgeClient {
   private commandSeq = 0
   private disposed = false
 
+  constructor(private readonly serverVersion: string) {}
+
+  versionWarning(instanceId: string): VersionMismatch | undefined {
+    const state = this.sessions.get(instanceId)?.state
+    return state?.phase === "ready" ? state.versionWarning : undefined
+  }
+
   isConnected(instanceId: string): boolean {
     return this.sessions.get(instanceId)?.state.phase === "ready"
   }
@@ -175,7 +190,8 @@ export class BridgeClient {
       const state = existing.state
       if (state.phase === "ready") return
       // Concurrent callers share the one dial instead of dialing twice.
-      if (state.phase === "dialing") return await state.establishment
+      if (state.phase === "dialing" || state.phase === "handshaking")
+        return await state.establishment
     }
     await this.openSession(instance)
   }
@@ -241,7 +257,7 @@ export class BridgeClient {
     }
     this.sessions.set(session.instanceId, session)
     this.attachSocketHandlers(session, connection)
-    void this.establish(session, connection).then(resolve, (cause: unknown) => {
+    void this.establish(session, connection, establishment).then(resolve, (cause: unknown) => {
       const error = cause instanceof BridgeError ? cause : gameNotRunning()
       this.closeSession(session, error)
       reject(error)
@@ -256,13 +272,54 @@ export class BridgeClient {
     return session.state
   }
 
-  private async establish(session: BridgeSession, connection: BridgeConnection): Promise<void> {
+  private async establish(
+    session: BridgeSession,
+    connection: BridgeConnection,
+    establishment: Promise<void>,
+  ): Promise<void> {
     await this.dial(session, connection)
     const dialed = this.readSessionState(session)
     if (dialed.phase !== "dialing" || dialed.connection !== connection) {
       throw dialed.phase === "closed" ? dialed.error : bridgeDisconnected()
     }
-    session.state = { phase: "ready", connection }
+    session.state = { phase: "handshaking", connection, establishment }
+    let response: Record<string, unknown> | undefined
+    try {
+      response = asRecord(await this.request(session, "connect", undefined, HANDSHAKE_TIMEOUT_MS))
+    } catch (cause) {
+      // A mod that rejects or lacks the handshake gets the missing-version
+      // warning instead of failing the session; its action/state responses
+      // will report the actual incompatibility when they differ. Transport
+      // failures and timeouts still fail the session.
+      if (
+        !(cause instanceof BridgeError) ||
+        cause.code === "BRIDGE_TIMEOUT" ||
+        cause.code === "GAME_NOT_RUNNING" ||
+        cause.code === "INSTANCE_NOT_CONNECTED"
+      ) {
+        throw cause
+      }
+    }
+    const handshaking = this.readSessionState(session)
+    if (handshaking.phase !== "handshaking" || handshaking.connection !== connection) {
+      throw handshaking.phase === "closed" ? handshaking.error : bridgeDisconnected()
+    }
+    const modVersion =
+      typeof response?.version === "string" && response.version.length > 0
+        ? response.version
+        : undefined
+    const versionWarning: VersionMismatch | undefined =
+      modVersion === undefined
+        ? { kind: "unknown", serverVersion: this.serverVersion }
+        : modVersion === this.serverVersion
+          ? undefined
+          : { kind: "mismatch", modVersion, serverVersion: this.serverVersion }
+    if (versionWarning !== undefined) logVersionMismatch(session.instanceId, versionWarning)
+    session.state = {
+      phase: "ready",
+      connection,
+      ...(versionWarning === undefined ? {} : { versionWarning }),
+    }
   }
 
   private dial(session: BridgeSession, connection: BridgeConnection): Promise<void> {

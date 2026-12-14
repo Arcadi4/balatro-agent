@@ -2,6 +2,11 @@ import type { CallToolResult } from "@modelcontextprotocol/server"
 import { z } from "zod"
 
 import { BridgeError } from "./bridge/socket-client.js"
+import {
+  detailedVersionWarning,
+  shortVersionWarning,
+  type VersionMismatch,
+} from "./bridge/version.js"
 
 export type MarkdownFormatter<T extends Record<string, unknown> = Record<string, unknown>> = (
   data: T,
@@ -77,4 +82,18 @@ export async function withBridgeErrors<T>(
     if (error instanceof BridgeError) return toolError(error.code, error.message, error.details)
     throw error
   }
+}
+
+export function withVersionWarning(
+  result: CallToolResult,
+  warning: VersionMismatch | undefined,
+  detailed = false,
+): CallToolResult {
+  if (warning === undefined) return result
+  const prefix = detailed ? detailedVersionWarning(warning) : shortVersionWarning(warning)
+  const [first, ...rest] = result.content
+  if (first?.type === "text") {
+    return { ...result, content: [{ ...first, text: `${prefix}\n\n${first.text}` }, ...rest] }
+  }
+  return { ...result, content: [{ type: "text", text: prefix }, ...result.content] }
 }

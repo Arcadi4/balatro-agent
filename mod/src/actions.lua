@@ -1,5 +1,6 @@
 local handlers = {}
 local card_ids
+local mod_version
 local game_events
 
 local round_eval
@@ -347,6 +348,10 @@ local function anim_settle(data)
       end,
     },
   }
+end
+
+handlers.connect = function()
+  return ok({ version = mod_version })
 end
 
 handlers.select_blind = function(args)
@@ -1175,11 +1180,12 @@ handlers.reorder_jokers = function(args)
   return ok()
 end
 
-function handlers.configure(ids, eval, events, controls)
+function handlers.configure(ids, eval, events, controls, version)
   card_ids = ids
   round_eval = eval
   game_events = events
   game_controls = controls
+  mod_version = version
 end
 
 return handlers

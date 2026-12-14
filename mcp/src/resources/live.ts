@@ -4,6 +4,11 @@ import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server"
 
 import type { BridgeInstance } from "../bridge/registry.js"
 import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
+import {
+  detailedVersionWarning,
+  shortVersionWarning,
+  type VersionMismatch,
+} from "../bridge/version.js"
 import { asRecord, asText } from "../response.js"
 import type { ResourceDefinition } from "./catalog.js"
 
@@ -40,9 +45,11 @@ async function readLiveResource(
 ): Promise<{ contents: Array<{ uri: string; mimeType: string; text: string }> }> {
   const uriString = uri.toString()
   let payload: Record<string, unknown>
+  let warning: VersionMismatch | undefined
   try {
     const target = await bridge.resolveInstance(instanceIndex)
     await bridge.connect(target.instance)
+    warning = bridge.versionWarning(target.instance.instance_id)
     payload = await bridge.getState(STATE_TIMEOUT_MS, target.instance.instance_id)
   } catch (error) {
     if (error instanceof BridgeError) {
@@ -67,7 +74,11 @@ async function readLiveResource(
       "Balatro is not in a run; start or continue a game to read this resource.",
     )
   }
-  return markdownContents(uri, render(payload, uriString))
+  const markdown = render(payload, uriString)
+  return markdownContents(
+    uri,
+    warning === undefined ? markdown : `${shortVersionWarning(warning)}\n\n${markdown}`,
+  )
 }
 
 const EDITION_NAMES: Record<string, string> = {
@@ -964,16 +975,34 @@ export function liveResources(
           "Live Balatro instances numbered oldest-first from 0, with connected instances marked. Indices are recomputed on discovery.",
         mimeType: "text/markdown",
       },
-      read: async (uri: URL) =>
-        markdownContents(
-          uri,
-          instancesToMarkdown(
-            (await discover()).map((instance, instance_index) => ({
+      read: async (uri: URL) => {
+        const rows = await Promise.all(
+          (await discover()).map(async (instance, instance_index) => {
+            try {
+              await bridge.connect(instance)
+            } catch {
+              // A stale or unreachable record still appears in the listing without a version.
+            }
+            return {
               instance_index,
               connected: bridge.isConnected(instance.instance_id),
-            })),
+              warning: bridge.versionWarning(instance.instance_id),
+            }
+          }),
+        )
+        const warnings = [
+          ...new Set(
+            rows.flatMap(({ warning }) =>
+              warning === undefined ? [] : [detailedVersionWarning(warning)],
+            ),
           ),
-        ),
+        ]
+        const listing = instancesToMarkdown(rows)
+        return markdownContents(
+          uri,
+          warnings.length === 0 ? listing : `${warnings.join("\n\n")}\n\n${listing}`,
+        )
+      },
     },
     {
       name: "live",
