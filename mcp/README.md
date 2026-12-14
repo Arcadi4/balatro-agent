@@ -52,10 +52,6 @@ Error results set `isError` and carry `{ "error_code": "...", "message": "...", 
 
 Missing wiki articles return `-32602` with the requested URI; HTTP and network failures remain internal errors.
 
-## Protocol compatibility
-
-The stdio server returns `-32022` for unsupported protocol versions. Legacy clients can still initialize with the 2025-era handshake.
-
 ## Development
 
 Install [Bun](https://bun.com) 1.4.2 or later, then run these commands in `mcp/`:
