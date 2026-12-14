@@ -6,6 +6,8 @@
 
 A one-shot invocation runs one command and exits. `balatro repl` keeps a single process, and its connections, alive for a sequence of commands.
 
+The MCP server also registers the `balatro_play_handbook` prompt for human-facing live-play guidance; it is intentionally not exposed by the CLI.
+
 ## Install
 
 ```sh
