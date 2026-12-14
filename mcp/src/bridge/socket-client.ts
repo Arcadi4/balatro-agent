@@ -10,17 +10,13 @@ import {
 } from "./protocol.js"
 import { discoverBridgeInstances, type BridgeInstance } from "./registry.js"
 
-const RESPONSE_TIMEOUT_MS = 10_000
-const STATE_TIMEOUT_MS = 5_000
-const HANDSHAKE_TIMEOUT_MS = 10_000
-
 type PendingOutcome =
   | { readonly kind: "response"; readonly response: JsonRpcResponse }
   | { readonly kind: "error"; readonly error: Error }
 
 // A response, timeout, or transport error settles the request once. A settled
 // entry stays in the client map until its caller consumes it, so a response that
-// lands before awaitResponse is still observed; session close drops the entries.
+// lands before the await is still observed; session close drops the entries.
 interface PendingRequest {
   readonly session: BridgeSession
   readonly completion: Promise<JsonRpcResponse>
@@ -35,27 +31,6 @@ type PendingState =
       timeout?: Timer
     }
   | { readonly phase: "settled" }
-
-export interface StateEnvelope {
-  seq: number
-  wrote_at: string
-  payload: unknown
-  state_hash: string
-}
-
-export interface ResponseEnvelope {
-  ok: boolean
-  error_code?: string
-  error_message?: string
-  data?: unknown
-  seq?: number
-  applied_state_seq?: number
-}
-
-export interface ConnectInfo {
-  instance_id: string
-  phase?: string
-}
 
 export interface ResolvedInstance {
   instance_index: number
@@ -73,20 +48,15 @@ interface BridgeConnection {
 
 interface EstablishingSession {
   readonly connection: BridgeConnection
-  readonly establishment: Promise<ConnectInfo>
+  readonly establishment: Promise<void>
 }
 
-// A session owns exactly one connection: dialing, then handshaking, then ready.
-// Closed is terminal for the session object, so a late socket event or handshake
+// A session owns exactly one connection: dialing, then ready.
+// Closed is terminal for the session object, so a late socket event or dial
 // continuation finds a state that no longer matches and cannot revive it.
 type SessionState =
   | ({ readonly phase: "dialing" } & EstablishingSession)
-  | ({ readonly phase: "handshaking" } & EstablishingSession)
-  | {
-      readonly phase: "ready"
-      readonly connection: BridgeConnection
-      readonly connectInfo: ConnectInfo
-    }
+  | { readonly phase: "ready"; readonly connection: BridgeConnection }
   | { readonly phase: "closed"; readonly error: BridgeError }
 
 interface BridgeSession {
@@ -160,8 +130,8 @@ export class BridgeClient {
     if (session === undefined) {
       throw new BridgeError("INSTANCE_NOT_CONNECTED", "The Balatro instance is not connected")
     }
-    // Closes a dial or handshake in flight too, so a later response or connect
-    // event cannot bring the session back.
+    // Closes a dial in flight too, so a later response or connect event cannot
+    // bring the session back.
     this.closeSession(
       session,
       new BridgeError("INSTANCE_NOT_CONNECTED", "Disconnected from Balatro"),
@@ -198,38 +168,24 @@ export class BridgeClient {
     return { instance_index: index, instance }
   }
 
-  async connect(instance: BridgeInstance): Promise<ConnectInfo> {
+  async connect(instance: BridgeInstance): Promise<void> {
     if (this.disposed) throw gameNotRunning("BridgeClient has been disposed")
     const existing = this.sessions.get(instance.instance_id)
     if (existing !== undefined) {
       const state = existing.state
-      if (state.phase === "ready") return state.connectInfo
-      // Concurrent callers share the one establishment for this session.
-      if (state.phase === "dialing" || state.phase === "handshaking")
-        return await state.establishment
+      if (state.phase === "ready") return
+      // Concurrent callers share the one dial instead of dialing twice.
+      if (state.phase === "dialing") return await state.establishment
     }
-    return await this.openSession(instance)
+    await this.openSession(instance)
   }
 
-  async getState(timeoutMs: number, instanceId: string): Promise<Record<string, unknown>>
-  async getState(options: { maxAgeMs?: number }, instanceId: string): Promise<StateEnvelope>
-  async getState(
-    timeoutOrOptions: number | { maxAgeMs?: number },
-    instanceId: string,
-  ): Promise<Record<string, unknown> | StateEnvelope> {
-    const timeoutMs = typeof timeoutOrOptions === "number" ? timeoutOrOptions : STATE_TIMEOUT_MS
+  async getState(timeoutMs: number, instanceId: string): Promise<Record<string, unknown>> {
     const result = asRecord(
       await this.request(this.requireReady(instanceId), "get_state", undefined, timeoutMs),
     )
     if (!result) throw new BridgeError("PROTOCOL_MISMATCH", "State response is not an object")
-    if (typeof timeoutOrOptions === "object") {
-      if (!asRecord(result.payload))
-        throw new BridgeError("PROTOCOL_MISMATCH", "State response has no payload object")
-      return result as unknown as StateEnvelope
-    }
-    const payload = asRecord(result.payload)
-    if (!payload) throw new BridgeError("PROTOCOL_MISMATCH", "State response has no payload")
-    return payload
+    return result
   }
 
   async command(
@@ -246,66 +202,6 @@ export class BridgeClient {
     if (!result || result.ok !== true)
       throw new BridgeError("PROTOCOL_MISMATCH", `Command ${kind} returned an invalid result`)
     return result.data
-  }
-
-  async sendCommand(options: {
-    kind: string
-    args?: Record<string, unknown>
-    instanceId: string
-  }): Promise<number> {
-    const session = this.requireReady(options.instanceId)
-    const id = ++this.commandSeq
-    // Registers the slot that awaitResponse resolves later; the handle itself is unused here.
-    this.createPendingRequest(session, id)
-    const request: JsonRpcRequest = {
-      jsonrpc: "2.0",
-      id,
-      method: options.kind,
-      ...(options.args === undefined ? {} : { params: options.args }),
-    }
-    try {
-      await this.writeFrame(session, request)
-      return id
-    } catch (cause) {
-      const error = this.normalizeRequestError(session, cause)
-      this.rejectPending(id, error)
-      throw error
-    }
-  }
-
-  async awaitResponse(
-    seq: number,
-    options: { timeoutMs?: number; instanceId?: string } = {},
-  ): Promise<ResponseEnvelope> {
-    const session =
-      options.instanceId === undefined ? undefined : this.requireReady(options.instanceId)
-    const pending = this.pendingRequests.get(seq)
-    if (pending === undefined || (session !== undefined && pending.session !== session)) {
-      throw new BridgeError("INTERNAL_ERROR", `No pending bridge request ${seq}`)
-    }
-    try {
-      const response = await this.awaitJsonRpcResponse(
-        seq,
-        pending,
-        options.timeoutMs ?? RESPONSE_TIMEOUT_MS,
-      )
-      if (response.error)
-        throw new BridgeError(bridgeErrorCode(response.error), response.error.message)
-      const result = asRecord(response.result)
-      if (!result || typeof result.ok !== "boolean")
-        throw new BridgeError("PROTOCOL_MISMATCH", "Bridge command returned an invalid result")
-      return {
-        ok: result.ok,
-        error_code: typeof result.error_code === "string" ? result.error_code : undefined,
-        error_message: typeof result.error_message === "string" ? result.error_message : undefined,
-        data: result.data,
-        seq,
-        applied_state_seq:
-          typeof result.applied_state_seq === "number" ? result.applied_state_seq : undefined,
-      }
-    } catch (cause) {
-      throw this.normalizeRequestError(pending.session, cause)
-    }
   }
 
   async dispose(): Promise<void> {
@@ -325,8 +221,8 @@ export class BridgeClient {
     state.connection.socket.destroy()
   }
 
-  private openSession(instance: BridgeInstance): Promise<ConnectInfo> {
-    const { promise: establishment, resolve, reject } = Promise.withResolvers<ConnectInfo>()
+  private openSession(instance: BridgeInstance): Promise<void> {
+    const { promise: establishment, resolve, reject } = Promise.withResolvers<void>()
     let socket: Socket
     try {
       socket = createConnection(instance.endpoint)
@@ -345,7 +241,7 @@ export class BridgeClient {
     }
     this.sessions.set(session.instanceId, session)
     this.attachSocketHandlers(session, connection)
-    void this.establish(session, connection, establishment).then(resolve, (cause: unknown) => {
+    void this.establish(session, connection).then(resolve, (cause: unknown) => {
       const error = cause instanceof BridgeError ? cause : gameNotRunning()
       this.closeSession(session, error)
       reject(error)
@@ -360,42 +256,13 @@ export class BridgeClient {
     return session.state
   }
 
-  private async establish(
-    session: BridgeSession,
-    connection: BridgeConnection,
-    establishment: Promise<ConnectInfo>,
-  ): Promise<ConnectInfo> {
+  private async establish(session: BridgeSession, connection: BridgeConnection): Promise<void> {
     await this.dial(session, connection)
-    const dialed = session.state
+    const dialed = this.readSessionState(session)
     if (dialed.phase !== "dialing" || dialed.connection !== connection) {
       throw dialed.phase === "closed" ? dialed.error : bridgeDisconnected()
     }
-    session.state = { phase: "handshaking", connection, establishment }
-    let data: Record<string, unknown> | undefined
-    try {
-      data = asRecord(await this.request(session, "connect", undefined, HANDSHAKE_TIMEOUT_MS))
-    } catch (cause) {
-      if (cause instanceof BridgeError && cause.code === "UNKNOWN_METHOD") {
-        throw new BridgeError(
-          "PROTOCOL_MISMATCH",
-          "Bridge mod does not support the connect handshake; update the Balatro mod",
-        )
-      }
-      throw cause
-    }
-    // A close can land after the handshake response but before this continuation;
-    // ready is only reachable while this exact connection is still handshaking,
-    // so this fresh read decides whether the session survived the handshake.
-    const handshaking = this.readSessionState(session)
-    if (handshaking.phase !== "handshaking" || handshaking.connection !== connection) {
-      throw handshaking.phase === "closed" ? handshaking.error : bridgeDisconnected()
-    }
-    const connectInfo: ConnectInfo = {
-      instance_id: session.instanceId,
-      ...(typeof data?.phase === "string" ? { phase: data.phase } : {}),
-    }
-    session.state = { phase: "ready", connection, connectInfo }
-    return connectInfo
+    session.state = { phase: "ready", connection }
   }
 
   private dial(session: BridgeSession, connection: BridgeConnection): Promise<void> {
