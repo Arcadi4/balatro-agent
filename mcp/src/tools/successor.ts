@@ -1,6 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import type { BridgeClient } from "../bridge/socket-client.js"
+import type { VersionMismatch } from "../bridge/version.js"
 import { autoContextEnabled } from "../flags.js"
 import { renderSuccessor } from "../resources/live.js"
 import {
@@ -9,6 +10,7 @@ import {
   defaultMarkdown,
   toolResult,
   withBridgeErrors,
+  withVersionWarning,
   type CommandResultOptions,
 } from "../response.js"
 
@@ -156,7 +158,8 @@ export async function commandWithSuccessor(
   args?: Record<string, unknown>,
   options: SuccessorOptions = {},
 ): Promise<CallToolResult> {
-  return withBridgeErrors(
+  let warning: VersionMismatch | undefined
+  const result = await withBridgeErrors(
     async () => {
       const rule =
         options.successor === false
@@ -167,6 +170,7 @@ export async function commandWithSuccessor(
       const target = await bridge.resolveInstance(options.instanceIndex)
       await bridge.connect(target.instance)
       const instanceId = target.instance.instance_id
+      warning = bridge.versionWarning(instanceId)
       let before: Record<string, unknown> | undefined
       if (rule?.changedField !== undefined) {
         try {
@@ -230,4 +234,5 @@ export async function commandWithSuccessor(
         return lines.join("\n")
       }),
   )
+  return withVersionWarning(result, warning)
 }
