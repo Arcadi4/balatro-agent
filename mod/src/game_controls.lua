@@ -32,18 +32,15 @@ function GameControls.can_accept_input()
   return true
 end
 
--- EventManager skips events created before a pause, so queued game work stalls
--- until a human dismisses the pause. Name the game flag and overlay holding it,
--- using the same flags as can_accept_input, so callers can report why settling
--- cannot proceed.
+-- A human-dismissed overlay freezes the game: its pause makes EventManager skip
+-- events created before it, so queued game work stalls until it closes. The
+-- bare pause flag is not a reason on its own: starting a run sets it for its
+-- own transition, which the game ends by itself. The game-over overlay is the
+-- restart decision itself, not a pause.
 function GameControls.pause_reason()
   if not G then return nil end
-  if G.SETTINGS and G.SETTINGS.paused then
-    if G.OVERLAY_TUTORIAL then return 'TUTORIAL' end
-    if G.OVERLAY_MENU then return 'OVERLAY_MENU' end
-    return 'SETTINGS_PAUSED'
-  end
-  if G.OVERLAY_MENU then return 'OVERLAY_MENU' end
+  if G.OVERLAY_TUTORIAL then return 'TUTORIAL' end
+  if G.OVERLAY_MENU and not (G.STATES and G.STATE == G.STATES.GAME_OVER) then return 'OVERLAY_MENU' end
   return nil
 end
 

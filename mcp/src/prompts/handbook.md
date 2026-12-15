@@ -18,7 +18,7 @@ A mutating action reports only what it changed. When the response also carries a
 
 Re-read `balatro://turn` when:
 
-- the result carries no `## Next` section, either because no new decision surface was reached, because the state returned to a surface you already hold, because the feed is off, or because successor discovery timed out; check the result's `warnings` first. `GAME_PAUSED` means an overlay or tutorial (or the pause flag) blocks play and a human partner must dismiss it; `SUCCESSOR_UNAVAILABLE` means no settled state arrived in time, so read `balatro://turn` before continuing;
+- the result carries no `## Next` section, either because no new decision surface was reached, because the state returned to a surface you already hold, because the feed is off, or because successor discovery timed out; check the result's `warnings` first. `GAME_PAUSED` means an overlay or tutorial blocks play and a human partner must dismiss it; `SUCCESSOR_UNAVAILABLE` means no settled state arrived in time, so read `balatro://turn` before continuing;
 - the action only changed your own selection, such as `balatro_select_hand_cards` or `balatro_skip_booster`.
 
 ## Verify Rules, Not Memory
