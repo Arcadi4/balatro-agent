@@ -65,7 +65,7 @@ balatro://instances/<index>/<section>
 
 The sections are `turn`, `hand`, `jokers`, `consumables`, `deck`, `shop`, `booster`, `run`, and `ante`. A scoped URI reads that game regardless of how many instances are live. An unscoped section alias follows the exactly-one-instance rule. A section read outside its legal phase fails with `UNAVAILABLE` instead of returning a snapshot.
 
-Read `balatro://turn` (or `balatro://instances/<index>/turn`) before acting: it carries the phase, round, legal actions, hand, jokers, and consumables for the next decision.
+Read `balatro://turn` (or `balatro://instances/<index>/turn`) before acting: it carries the phase, pause state, round, legal actions, hand, jokers, and consumables for the next decision.
 
 After an action, a read may show a transition such as `DRAW_TO_HAND` or `NEW_ROUND`, or a shop that has not populated yet. Wait briefly, then read the same resource again until the expected phase or contents appear. Use a deadline in scripts, and do not repeat the action just because the first read was transitional.
 
@@ -194,7 +194,7 @@ Every tool command prints the MCP tool envelope unchanged:
 
 - Success is `{ "ok": true, "data": {...}, "next": {...}, "warnings": [...] }`. `data` is the command's own result: an action's game data, `{ "instance_index": N, "phase": "..." }` for `connect`, `{ "instance_index": N }` for `disconnect`, `{ "results": [...] }` for `wiki search`, and `{ "index": N, "uri": "...", "filepath": "..." }` for `postgame new`. The CLI performs no successor read, so `next` never appears on CLI output.
 - Failure is `{ "ok": false, "error_code": "...", "message": "...", "details": {...}, "warnings": [...] }`; `details` is optional.
-- `warnings` is present only when something needs attention, on success and failure alike. `VERSION_MISMATCH` rides only on results read through an open connection to the mod, never on `disconnect`, wiki, postgame, or a failure before an instance is resolved. Each entry is `{ "code": "...", "message": "...", "details": {...} }`; `VERSION_MISMATCH` means the Balatro mod and this package are different releases. Human mode prints warnings in the result text, or as `Warning [<code>]: <message>` on stderr after an error.
+- `warnings` is present only when something needs attention, on success and failure alike. `VERSION_MISMATCH` rides only on results read through an open connection to the mod, never on `disconnect`, wiki, postgame, or a failure before an instance is resolved. Each entry is `{ "code": "...", "message": "...", "details": {...} }`; `VERSION_MISMATCH` means the Balatro mod and this package are different releases. The mod also reports `GAME_PAUSED` when an action was applied while the game is paused by an overlay or tutorial, so a human must dismiss it before play continues. Human mode prints warnings in the result text, or as `Warning [<code>]: <message>` on stderr after an error.
 - `read` prints the raw resource payload `{ "uri": "...", "mimeType": "...", "text": "..." }`; live resource warnings appear at the top of `text`.
 
 Structured errors use the same codes as the MCP tools, such as `GAME_NOT_RUNNING`, `INSTANCE_SELECTION_REQUIRED`, `UNAVAILABLE`, and `BRIDGE_TIMEOUT`.
