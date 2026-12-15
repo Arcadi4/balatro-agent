@@ -115,6 +115,18 @@ local function handle_request(method, params, request_id, send, owner)
     }
   end
 
+  -- An overlay that waits on a human blocks every game control, so no action
+  -- may act through it; the handshake still answers.
+  local pause_reason = method ~= 'connect' and not surface_ready() and controls.pause_reason()
+  if pause_reason then
+    return {
+      ok = false,
+      error_code = 'CANNOT_USE_NOW',
+      error_message = 'The game is paused (' .. pause_reason
+        .. '); a human must dismiss it before play continues.',
+    }
+  end
+
   local work_mark = game_events.mark_work()
   local success, result = pcall(handler, params or {}, request_id, send, owner)
   if not success then
