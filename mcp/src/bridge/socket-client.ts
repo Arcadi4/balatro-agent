@@ -210,7 +210,7 @@ export class BridgeClient {
     kind: string,
     args: Record<string, unknown> | undefined,
     instanceId: string,
-  ): Promise<unknown> {
+  ): Promise<{ data: unknown; warnings: unknown }> {
     // Game commands complete when the game completes them; a response deadline
     // here can only truncate a legitimate long-running action. Dead bridges
     // reject pending requests when the socket closes.
@@ -219,7 +219,7 @@ export class BridgeClient {
     )
     if (!result || result.ok !== true)
       throw new BridgeError("PROTOCOL_MISMATCH", `Command ${kind} returned an invalid result`)
-    return result.data
+    return { data: result.data, warnings: result.warnings }
   }
 
   async dispose(): Promise<void> {
