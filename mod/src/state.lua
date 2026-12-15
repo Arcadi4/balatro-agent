@@ -638,7 +638,9 @@ local function compute_legal_actions(surface)
   end
   if sellable then actions[#actions + 1] = 'sell_card' end
 
-  if game_controls.can_accept_input() then
+  -- The game-over overlay blocks input, yet it is itself the decision to start
+  -- another run.
+  if surface or game_controls.can_accept_input() then
     if G.STAGE == G.STAGES.MAIN_MENU and G.STATE == G.STATES.MENU and G.SETTINGS
         and G.SETTINGS.profile ~= nil
         and love.filesystem.getInfo(tostring(G.SETTINGS.profile) .. '/save.jkr') then
