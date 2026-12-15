@@ -597,6 +597,18 @@ local function play_hand_settle(seed)
     })
   end
 
+  -- Scoring cannot resolve while an overlay freezes the game, so only what was
+  -- known before the play is reported.
+  local function unscored_result()
+    return ok({
+      cards_played = seed.cards_played,
+      played_cards = seed.played_cards,
+      score_before = seed.score_before,
+      hands_played_before = seed.hands_played_before,
+      hand_name = seed.preview and seed.preview.hand_name or nil,
+    })
+  end
+
   return { ok = true, settle = {
     on_game_update = function()
       if stage == HAND_STAGE.COMPLETED then return nil end
@@ -605,7 +617,7 @@ local function play_hand_settle(seed)
         if G.STATE ~= G.STATES.HAND_PLAYED then
           if game_controls.pause_reason() then
             stage = HAND_STAGE.COMPLETED
-            return scoring_result()
+            return unscored_result()
           end
           return nil
         end
@@ -622,7 +634,7 @@ local function play_hand_settle(seed)
         end
         if game_controls.pause_reason() then
           stage = HAND_STAGE.COMPLETED
-          return scoring_result()
+          return unscored_result()
         end
         return nil
       end
