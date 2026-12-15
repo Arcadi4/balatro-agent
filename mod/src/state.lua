@@ -1030,8 +1030,9 @@ local function snapshot()
   local payload = {}
 
   payload.phase = get_phase_name()
-  payload.pause_reason = game_controls.pause_reason()
   payload.decision_surface = State.decision_surface()
+  -- An overlay that still offers a decision, such as game over, is not a pause.
+  if payload.decision_surface == nil then payload.pause_reason = game_controls.pause_reason() end
   payload.legal_actions = compute_legal_actions(payload.decision_surface)
 
   payload.money = G.GAME and G.GAME.dollars

@@ -8,7 +8,7 @@ export function pauseReasonOf(payload: Record<string, unknown>): string | undefi
 }
 
 export function pauseLabel(reason: string): string {
-  if (reason === "OVERLAY_MENU") return "a pause or options overlay menu"
-  if (reason === "TUTORIAL") return "the tutorial"
-  return "the game's pause flag"
+  return reason === "TUTORIAL"
+    ? "the tutorial"
+    : "an overlay menu such as options, an unlock, or the win screen"
 }

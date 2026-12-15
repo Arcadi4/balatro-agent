@@ -48,19 +48,23 @@ local function resolve_pending(pending, new_state, result)
   end
 end
 
--- An overlay or pause waits on a human, who may never dismiss it, so it
+local function surface_ready()
+  local success, surface = pcall(decision_surface)
+  return not success or surface ~= nil
+end
+
+-- An overlay or the tutorial waits on a human, who may never dismiss it, so it
 -- releases a held result instead of extending the wait, as does a readiness
 -- check that fails: the action already succeeded.
 local function next_decision_ready()
-  local success, surface = pcall(decision_surface)
-  if not success or surface then return true end
-  return G ~= nil and controls.pause_reason() ~= nil
+  return surface_ready() or controls.pause_reason() ~= nil
 end
 
 -- A result released by a pause reports the applied action plus the reason the
--- game cannot progress until a human dismisses it.
+-- game cannot progress until a human dismisses it. An overlay that still offers
+-- a decision, such as game over, is not a pause.
 local function with_pause_warning(result)
-  if not result or result.ok == false then return result end
+  if not result or result.ok == false or surface_ready() then return result end
   local reason = controls.pause_reason()
   if not reason then return result end
   result.warnings = result.warnings or {}
