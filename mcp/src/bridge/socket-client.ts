@@ -283,9 +283,12 @@ export class BridgeClient {
       throw dialed.phase === "closed" ? dialed.error : bridgeDisconnected()
     }
     session.state = { phase: "handshaking", connection, establishment }
-    let response: Record<string, unknown> | undefined
+    let handshake: Record<string, unknown> | undefined
     try {
-      response = asRecord(await this.request(session, "connect", undefined, HANDSHAKE_TIMEOUT_MS))
+      const response = asRecord(
+        await this.request(session, "connect", undefined, HANDSHAKE_TIMEOUT_MS),
+      )
+      handshake = asRecord(response?.data)
     } catch (cause) {
       // A mod that rejects or lacks the handshake gets the missing-version
       // warning instead of failing the session; its action/state responses
@@ -305,8 +308,8 @@ export class BridgeClient {
       throw handshaking.phase === "closed" ? handshaking.error : bridgeDisconnected()
     }
     const modVersion =
-      typeof response?.version === "string" && response.version.length > 0
-        ? response.version
+      typeof handshake?.version === "string" && handshake.version.length > 0
+        ? handshake.version
         : undefined
     const versionWarning: VersionMismatch | undefined =
       modVersion === undefined
