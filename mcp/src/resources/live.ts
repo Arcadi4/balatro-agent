@@ -976,20 +976,13 @@ export function liveResources(
         mimeType: "text/markdown",
       },
       read: async (uri: URL) => {
-        const rows = await Promise.all(
-          (await discover()).map(async (instance, instance_index) => {
-            try {
-              await bridge.connect(instance)
-            } catch {
-              // A stale or unreachable record still appears in the listing without a version.
-            }
-            return {
-              instance_index,
-              connected: bridge.isConnected(instance.instance_id),
-              warning: bridge.versionWarning(instance.instance_id),
-            }
-          }),
-        )
+        // Listing never dials: only sessions a tool or read already opened
+        // report a version, so the connected marks stay meaningful.
+        const rows = (await discover()).map((instance, instance_index) => ({
+          instance_index,
+          connected: bridge.isConnected(instance.instance_id),
+          warning: bridge.versionWarning(instance.instance_id),
+        }))
         const warnings = [
           ...new Set(
             rows.flatMap(({ warning }) =>
