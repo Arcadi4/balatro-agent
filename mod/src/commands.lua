@@ -47,13 +47,17 @@ local function resolve_pending(pending, new_state, result)
   end
 end
 
--- An overlay or pause waits on a human, who may never dismiss it, so it
+-- An overlay or the tutorial waits on a human, who may never dismiss it, so it
 -- releases a held result instead of extending the wait, as does a readiness
--- check that fails: the action already succeeded.
+-- check that fails: the action already succeeded. The bare pause flag is not a
+-- signal: starting a run sets it for its own transition. The game-over overlay
+-- is the restart decision itself, so it holds like any other surface.
 local function next_decision_ready()
   local success, surface = pcall(decision_surface)
   if not success or surface then return true end
-  return G ~= nil and (G.OVERLAY_MENU ~= nil or (G.SETTINGS ~= nil and G.SETTINGS.paused == true))
+  if not G then return false end
+  if G.OVERLAY_TUTORIAL then return true end
+  return G.OVERLAY_MENU ~= nil and not (G.STATES and G.STATE == G.STATES.GAME_OVER)
 end
 
 local function update_pending_responses()
