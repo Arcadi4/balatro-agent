@@ -44,11 +44,11 @@ With one live game, omit `instance_index` on tools and read unscoped resources s
 
 Actions and live reads open IPC connections on demand. `connect` is optional and selects no default. Each request keeps its resolved game through the command and its successor reads, even if discovery changes while it runs.
 
-## Tool errors
+## Tool results
 
-Error results set `isError` and carry `{ "error_code": "...", "message": "...", "details": { ... } }` in `structuredContent`; `details` is optional.
+Every tool answers with one `structuredContent` envelope: `{ "ok": true, "data": { ... }, "next": { ... }, "warnings": [ ... ] }` on success, or `{ "ok": false, "error_code": "...", "message": "...", "details": { ... }, "warnings": [ ... ] }` with `isError` set on failure. `next` appears only on action results that carry a successor snapshot; `details` and `warnings` are optional.
 
-When the mod reports a different package version or omits it during the bridge handshake, live tool results and resources read through that connection carry a warning asking the agent to notify its human partner to update both to the same release. The warning is also written to stderr each time a connection to the mod is established.
+`warnings` reports conditions the caller must know about without changing the outcome; each entry is `{ "code": "...", "message": "...", "details": { ... } }`, and the text content leads with the same messages. When the mod reports a different release or omits its version during the bridge handshake, every tool result and live resource read through that connection carries a `VERSION_MISMATCH` warning asking the agent to have its human partner update the mod and this package to the same release. Live resources lead their Markdown with it; a failed live read carries it in the error message and in `data.warnings`. The warning is also written to stderr each time a connection to the mod is established.
 
 ## Wiki resources
 

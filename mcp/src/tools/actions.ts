@@ -7,7 +7,7 @@ import type {
 import { z } from "zod"
 
 import type { BridgeClient } from "../bridge/socket-client.js"
-import { asRecord, asText, toolErrorSchema, type MarkdownFormatter } from "../response.js"
+import { asRecord, asText, toolOutputSchema, type MarkdownFormatter } from "../response.js"
 import BUY_BOOSTER_DESCRIPTION from "./descriptions/buy-booster.txt" with { type: "text" }
 import BUY_CARD_DESCRIPTION from "./descriptions/buy-card.txt" with { type: "text" }
 import BUY_CONSUMABLE_DESCRIPTION from "./descriptions/buy-consumable.txt" with { type: "text" }
@@ -128,16 +128,7 @@ const challengeRunSchema = z
 const newGameSchema = z.union([challengeRunSchema, normalRunSchema], {
   error: "Pass deck and stake for a normal run, or challenge alone for a challenge run.",
 })
-const successorSchema = z
-  .object({
-    uri: z.string(),
-    phase: z.string(),
-  })
-  .strict()
-const commandSuccessSchema = z
-  .object({ ok: z.literal(true), data: z.unknown().optional(), next: successorSchema.optional() })
-  .strict()
-const commandOutputSchema = z.union([commandSuccessSchema, toolErrorSchema])
+const commandOutputSchema = toolOutputSchema(z.record(z.string(), z.unknown()))
 
 const annotations = (destructive: boolean, idempotent: boolean): ToolAnnotations => ({
   readOnlyHint: false,
@@ -146,8 +137,7 @@ const annotations = (destructive: boolean, idempotent: boolean): ToolAnnotations
   openWorldHint: false,
 })
 
-function playHandToMarkdown(result: Record<string, unknown>): string {
-  const data = asRecord(result.data) ?? {}
+function playHandToMarkdown(data: Record<string, unknown>): string {
   const lines = [
     "# Hand Played",
     "",
@@ -200,8 +190,7 @@ function playHandToMarkdown(result: Record<string, unknown>): string {
 
 // The mod previews the selection through the game's own hand evaluation, so the
 // agent can see what a selection scores before spending a hand on it.
-function handSelectionToMarkdown(result: Record<string, unknown>): string {
-  const data = asRecord(result.data) ?? {}
+function handSelectionToMarkdown(data: Record<string, unknown>): string {
   const name = data.hand_name
   if (name === undefined) return "Cards selected."
   const level = data.hand_level !== undefined ? ` (level ${asText(data.hand_level)})` : ""

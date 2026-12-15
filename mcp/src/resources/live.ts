@@ -4,12 +4,8 @@ import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server"
 
 import type { BridgeInstance } from "../bridge/registry.js"
 import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
-import {
-  detailedVersionWarning,
-  shortVersionWarning,
-  type VersionMismatch,
-} from "../bridge/version.js"
-import { asRecord, asText } from "../response.js"
+import { sessionWarnings } from "../bridge/version.js"
+import { asRecord, asText, withWarningsMarkdown, type ToolWarning } from "../response.js"
 import type { ResourceDefinition } from "./catalog.js"
 
 type LiveRenderer = (payload: Record<string, unknown>, uri: string) => string
@@ -44,41 +40,39 @@ async function readLiveResource(
   render: LiveRenderer,
 ): Promise<{ contents: Array<{ uri: string; mimeType: string; text: string }> }> {
   const uriString = uri.toString()
-  let payload: Record<string, unknown>
-  let warning: VersionMismatch | undefined
+  let warnings: ToolWarning[] = []
   try {
     const target = await bridge.resolveInstance(instanceIndex)
     await bridge.connect(target.instance)
-    warning = bridge.versionWarning(target.instance.instance_id)
-    payload = await bridge.getState(STATE_TIMEOUT_MS, target.instance.instance_id)
-  } catch (error) {
-    if (error instanceof BridgeError) {
-      const code =
-        error.code === "INSTANCE_SELECTION_REQUIRED" || error.code === "GAME_NOT_FOUND"
-          ? ProtocolErrorCode.InvalidParams
-          : ProtocolErrorCode.InternalError
-      throw new ProtocolError(code, error.message, {
-        error_code: error.code,
-        uri: uriString,
-        ...error.details,
-      })
+    warnings = sessionWarnings(bridge, target.instance.instance_id)
+    const payload = await bridge.getState(STATE_TIMEOUT_MS, target.instance.instance_id)
+    const phase = phaseOf(payload)
+    if (MENU_PHASES.has(phase)) {
+      throw unavailable(
+        uriString,
+        phase,
+        "Balatro is not in a run; start or continue a game to read this resource.",
+      )
     }
-    throw error
+    return markdownContents(uri, withWarningsMarkdown(render(payload, uriString), warnings))
+  } catch (error) {
+    const failure =
+      error instanceof BridgeError
+        ? new ProtocolError(
+            error.code === "INSTANCE_SELECTION_REQUIRED" || error.code === "GAME_NOT_FOUND"
+              ? ProtocolErrorCode.InvalidParams
+              : ProtocolErrorCode.InternalError,
+            error.message,
+            { error_code: error.code, uri: uriString, ...error.details },
+          )
+        : error
+    // A failed read through a mismatched session still has to report the mismatch.
+    if (warnings.length === 0 || !(failure instanceof ProtocolError)) throw failure
+    throw new ProtocolError(failure.code, withWarningsMarkdown(failure.message, warnings), {
+      ...asRecord(failure.data),
+      warnings,
+    })
   }
-
-  const phase = phaseOf(payload)
-  if (MENU_PHASES.has(phase)) {
-    throw unavailable(
-      uriString,
-      phase,
-      "Balatro is not in a run; start or continue a game to read this resource.",
-    )
-  }
-  const markdown = render(payload, uriString)
-  return markdownContents(
-    uri,
-    warning === undefined ? markdown : `${shortVersionWarning(warning)}\n\n${markdown}`,
-  )
 }
 
 const EDITION_NAMES: Record<string, string> = {
@@ -978,23 +972,19 @@ export function liveResources(
       read: async (uri: URL) => {
         // Listing never dials: only sessions a tool or read already opened
         // report a version, so the connected marks stay meaningful.
-        const rows = (await discover()).map((instance, instance_index) => ({
-          instance_index,
-          connected: bridge.isConnected(instance.instance_id),
-          warning: bridge.versionWarning(instance.instance_id),
-        }))
-        const warnings = [
-          ...new Set(
-            rows.flatMap(({ warning }) =>
-              warning === undefined ? [] : [detailedVersionWarning(warning)],
-            ),
-          ),
-        ]
-        const listing = instancesToMarkdown(rows)
-        return markdownContents(
-          uri,
-          warnings.length === 0 ? listing : `${warnings.join("\n\n")}\n\n${listing}`,
+        const instances = await discover()
+        const warnings = new Map(
+          instances
+            .flatMap((instance) => sessionWarnings(bridge, instance.instance_id))
+            .map((warning) => [warning.message, warning]),
         )
+        const listing = instancesToMarkdown(
+          instances.map((instance, instance_index) => ({
+            instance_index,
+            connected: bridge.isConnected(instance.instance_id),
+          })),
+        )
+        return markdownContents(uri, withWarningsMarkdown(listing, [...warnings.values()]))
       },
     },
     {

@@ -190,11 +190,12 @@ Human mode writes the command's Markdown rendering, or the resource text for `re
 
 `--json` writes one JSON value per command result to stdout. `--help`, `--version`, a bare invocation, and a group without a subcommand (`wiki` or `postgame`) still print plain text. These exceptions also apply inside `repl`, where `--json` suppresses the prompt and each command produces its own output. Blank lines and `exit` produce no output.
 
-- Game actions print the MCP envelope `{ "ok": true, "data": {...} }`. The CLI performs no successor read, so no `next` object follows an action.
-- `connect` prints `{ "ok": true, "instance_index": N, "phase": "..." }`; `disconnect` prints `{ "ok": true, "instance_index": N }`.
-- `read` prints the raw resource payload `{ "uri": "...", "mimeType": "...", "text": "..." }`.
-- `wiki search` and `postgame new` print their tool result wrapped in the same envelope: `{ "ok": true, "data": { "results": [...] } }` and `{ "ok": true, "data": { "index": N, "uri": "...", "filepath": "..." } }`.
-- Failures print `{ "error_code": "...", "message": "...", "details": {...} }`; `details` is optional.
+Every tool command prints the MCP tool envelope unchanged:
+
+- Success is `{ "ok": true, "data": {...}, "next": {...}, "warnings": [...] }`. `data` is the command's own result: an action's game data, `{ "instance_index": N, "phase": "..." }` for `connect`, `{ "instance_index": N }` for `disconnect`, `{ "results": [...] }` for `wiki search`, and `{ "index": N, "uri": "...", "filepath": "..." }` for `postgame new`. The CLI performs no successor read, so `next` never appears on CLI output.
+- Failure is `{ "ok": false, "error_code": "...", "message": "...", "details": {...}, "warnings": [...] }`; `details` is optional.
+- `warnings` is present only when something needs attention, on success and failure alike. Each entry is `{ "code": "...", "message": "...", "details": {...} }`; `VERSION_MISMATCH` means the Balatro mod and this package are different releases. Human mode prints warnings in the result text, or as `Warning [<code>]: <message>` on stderr after an error.
+- `read` prints the raw resource payload `{ "uri": "...", "mimeType": "...", "text": "..." }`; live resource warnings appear at the top of `text`.
 
 Structured errors use the same codes as the MCP tools, such as `GAME_NOT_RUNNING`, `INSTANCE_SELECTION_REQUIRED`, `UNAVAILABLE`, and `BRIDGE_TIMEOUT`.
 
