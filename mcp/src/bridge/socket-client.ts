@@ -290,19 +290,13 @@ export class BridgeClient {
       )
       handshake = asRecord(response?.data)
     } catch (cause) {
-      // A mod that rejects or lacks the handshake gets the missing-version
-      // warning instead of failing the session; its action/state responses
-      // will report the actual incompatibility when they differ. Transport
-      // failures and timeouts still fail the session.
-      if (
-        !(cause instanceof BridgeError) ||
-        cause.code === "BRIDGE_TIMEOUT" ||
-        cause.code === "GAME_NOT_RUNNING" ||
-        cause.code === "INSTANCE_NOT_CONNECTED"
-      ) {
-        throw cause
-      }
+      // Only a mod that predates the handshake lacks the method; it connects
+      // with the unknown-version warning. Any other failure fails the session.
+      if (!(cause instanceof BridgeError) || cause.code !== "UNKNOWN_METHOD") throw cause
     }
+    // A close can land after the handshake response but before this continuation;
+    // ready is only reachable while this exact connection is still handshaking,
+    // so this fresh read decides whether the session survived the handshake.
     const handshaking = this.readSessionState(session)
     if (handshaking.phase !== "handshaking" || handshaking.connection !== connection) {
       throw handshaking.phase === "closed" ? handshaking.error : bridgeDisconnected()
