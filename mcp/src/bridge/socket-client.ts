@@ -63,7 +63,7 @@ type SessionState =
   | {
       readonly phase: "ready"
       readonly connection: BridgeConnection
-      readonly versionWarning?: VersionMismatch
+      readonly versionMismatch?: VersionMismatch
     }
   | { readonly phase: "closed"; readonly error: BridgeError }
 
@@ -131,9 +131,9 @@ export class BridgeClient {
 
   constructor(private readonly serverVersion: string) {}
 
-  versionWarning(instanceId: string): VersionMismatch | undefined {
+  versionMismatch(instanceId: string): VersionMismatch | undefined {
     const state = this.sessions.get(instanceId)?.state
-    return state?.phase === "ready" ? state.versionWarning : undefined
+    return state?.phase === "ready" ? state.versionMismatch : undefined
   }
 
   isConnected(instanceId: string): boolean {
@@ -305,17 +305,17 @@ export class BridgeClient {
       typeof handshake?.version === "string" && handshake.version.length > 0
         ? handshake.version
         : undefined
-    const versionWarning: VersionMismatch | undefined =
+    const versionMismatch: VersionMismatch | undefined =
       modVersion === undefined
         ? { kind: "unknown", serverVersion: this.serverVersion }
         : modVersion === this.serverVersion
           ? undefined
           : { kind: "mismatch", modVersion, serverVersion: this.serverVersion }
-    if (versionWarning !== undefined) logVersionMismatch(session.instanceId, versionWarning)
+    if (versionMismatch !== undefined) logVersionMismatch(session.instanceId, versionMismatch)
     session.state = {
       phase: "ready",
       connection,
-      ...(versionWarning === undefined ? {} : { versionWarning }),
+      ...(versionMismatch === undefined ? {} : { versionMismatch }),
     }
   }
 

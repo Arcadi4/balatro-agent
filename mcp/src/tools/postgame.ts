@@ -2,7 +2,7 @@ import type { CallToolResult, McpServer, ToolAnnotations } from "@modelcontextpr
 import { z } from "zod"
 
 import { createPostgame } from "../postgame.js"
-import { toolError, toolErrorSchema, toolResult } from "../response.js"
+import { toolError, toolOutputSchema, toolResult } from "../response.js"
 import NEW_POSTGAME_DESCRIPTION from "./descriptions/new-postgame.txt" with { type: "text" }
 
 export const newPostgameInputSchema = z
@@ -23,7 +23,7 @@ export const newPostgameInputSchema = z
   })
   .strict()
 
-const newPostgameOutputSchema = z.union([
+const newPostgameOutputSchema = toolOutputSchema(
   z
     .object({
       index: z.number().int().min(1),
@@ -31,8 +31,7 @@ const newPostgameOutputSchema = z.union([
       filepath: z.string(),
     })
     .strict(),
-  toolErrorSchema,
-])
+)
 
 const NEW_POSTGAME_ANNOTATIONS = {
   readOnlyHint: false,
