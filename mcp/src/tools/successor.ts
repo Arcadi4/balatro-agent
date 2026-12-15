@@ -1,16 +1,25 @@
 import type { CallToolResult } from "@modelcontextprotocol/server"
+import { z } from "zod"
 
-import type { BridgeClient } from "../bridge/socket-client.js"
+import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
 import { sessionWarnings } from "../bridge/version.js"
 import { autoContextEnabled } from "../flags.js"
+import {
+  GAME_PAUSED_WARNING,
+  SUCCESSOR_UNAVAILABLE_WARNING,
+  pauseLabel,
+  pauseReasonOf,
+} from "../pause.js"
 import { renderSuccessor } from "../resources/live.js"
 import {
   asRecord,
   asText,
   toolResult,
+  toolWarningSchema,
   withBridgeErrors,
   type CommandResultOptions,
   type SuccessorSection,
+  type ToolWarning,
 } from "../response.js"
 
 export interface SuccessorOptions extends CommandResultOptions {
@@ -108,10 +117,22 @@ const SUCCESSOR_RULES: Record<string, SuccessorRule> = {
 interface SettledState {
   payload?: Record<string, unknown>
   surface?: Section
+  pauseReason?: string
+}
+
+const modWarningsSchema = z.array(toolWarningSchema)
+
+function parseModWarnings(raw: unknown): ToolWarning[] {
+  if (raw === undefined) return []
+  const parsed = modWarningsSchema.safeParse(raw)
+  if (!parsed.success)
+    throw new BridgeError("PROTOCOL_MISMATCH", "Action response carried malformed warnings")
+  return parsed.data
 }
 
 // Best-effort state polling: a read failure ends successor discovery without
-// failing the command that already succeeded.
+// failing the command that already succeeded. A paused game cannot expose a
+// decision surface, so return as soon as the pause is observed.
 async function settleState(
   bridge: BridgeClient,
   timeoutMs: number,
@@ -119,16 +140,20 @@ async function settleState(
   instanceId: string,
 ): Promise<SettledState> {
   const deadline = Date.now() + timeoutMs
+  let last: Record<string, unknown> | undefined
   for (;;) {
     let payload: Record<string, unknown>
     try {
       payload = await bridge.getState(STATE_TIMEOUT_MS, instanceId)
     } catch {
-      return {}
+      return last === undefined ? {} : { payload: last }
     }
+    last = payload
     const surface = surfaceOf(payload)
     if (surface !== undefined) return { payload, surface }
-    if (Date.now() >= deadline) return {}
+    const pauseReason = pauseReasonOf(payload)
+    if (pauseReason !== undefined) return { payload, pauseReason }
+    if (Date.now() >= deadline) return { payload }
     await Bun.sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())))
   }
 }
@@ -177,7 +202,9 @@ export async function commandWithSuccessor(
           before = undefined
         }
       }
-      const data = asRecord(await bridge.command(kind, args, instanceId)) ?? {}
+      const response = await bridge.command(kind, args, instanceId)
+      const data = asRecord(response.data) ?? {}
+      warnings.push(...parseModWarnings(response.warnings))
       if (rule === undefined) return { data }
       const outcome = await settleState(
         bridge,
@@ -185,7 +212,24 @@ export async function commandWithSuccessor(
         options.pollMs ?? SETTLE_POLL_MS,
         instanceId,
       )
-      if (outcome.payload === undefined || outcome.surface === undefined) return { data }
+      if (outcome.payload === undefined || outcome.surface === undefined) {
+        if (outcome.pauseReason !== undefined) {
+          if (!warnings.some((warning) => warning.code === GAME_PAUSED_WARNING)) {
+            warnings.push({
+              code: GAME_PAUSED_WARNING,
+              message: `The game is paused by ${pauseLabel(outcome.pauseReason)} (${outcome.pauseReason}), so no next decision surface arrived; a human must dismiss it before play continues.`,
+              details: { pause_reason: outcome.pauseReason },
+            })
+          }
+        } else if (!warnings.some((warning) => warning.code === SUCCESSOR_UNAVAILABLE_WARNING)) {
+          warnings.push({
+            code: SUCCESSOR_UNAVAILABLE_WARNING,
+            message:
+              "The action succeeded, but no next decision surface arrived before the settle timeout; read the state again before continuing.",
+          })
+        }
+        return { data }
+      }
       const section = rule.section === undefined ? outcome.surface : rule.section(outcome.surface)
       if (section === undefined) return { data }
       if (
