@@ -48,7 +48,7 @@ Actions and live reads open IPC connections on demand. `connect` is optional and
 
 Error results set `isError` and carry `{ "error_code": "...", "message": "...", "details": { ... } }` in `structuredContent`; `details` is optional.
 
-When the mod reports a different package version or omits it during the bridge handshake, live tool results and resources carry a warning asking the agent to notify its human partner to update both to the same release. The warning is also written to stderr once per session.
+When the mod reports a different package version or omits it during the bridge handshake, live tool results and resources read through that connection carry a warning asking the agent to notify its human partner to update both to the same release. The warning is also written to stderr each time a connection to the mod is established.
 
 ## Wiki resources
 
