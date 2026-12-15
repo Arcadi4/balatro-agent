@@ -1,1 +1,1 @@
-Use a consumable from your slots, applying its effect. Hand-targeting consumables require targets; others must not receive them.
+Use a consumable from your slots, applying its effect. Hand-targeting consumables require targets. Targets replace the hand selection before use; a consumable that does not act on cards ignores them and leaves those cards selected.
