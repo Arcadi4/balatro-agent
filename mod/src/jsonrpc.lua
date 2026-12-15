@@ -83,7 +83,9 @@ end
 
 function JsonRpc.send_action_result(id, result, sender)
   if result.ok then
-    JsonRpc.send_result(id, { ok = true, data = result.data or {} }, sender)
+    local response = { ok = true, data = result.data or {} }
+    if result.warnings and #result.warnings > 0 then response.warnings = result.warnings end
+    JsonRpc.send_result(id, response, sender)
     return
   end
 

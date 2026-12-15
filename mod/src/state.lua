@@ -1030,6 +1030,7 @@ local function snapshot()
   local payload = {}
 
   payload.phase = get_phase_name()
+  payload.pause_reason = game_controls.pause_reason()
   payload.decision_surface = State.decision_surface()
   payload.legal_actions = compute_legal_actions(payload.decision_surface)
 

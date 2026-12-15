@@ -323,14 +323,24 @@ local function phase_settle(target_phases, data)
         if stage == PHASE_STAGE.QUEUED_WORK then
           -- The pre-action phase still matches until the queued work drains,
           -- so a target phase only counts from a later update.
-          if game_events.work_settled(work_mark) then stage = PHASE_STAGE.AWAITING_TARGET end
-          return nil
-        end
-        for _, target in ipairs(target_phases) do
-          if target_settled(target) then
-            stage = PHASE_STAGE.COMPLETED
-            return ok(data)
+          if game_events.work_settled(work_mark) then
+            stage = PHASE_STAGE.AWAITING_TARGET
+            return nil
           end
+        else
+          for _, target in ipairs(target_phases) do
+            if target_settled(target) then
+              stage = PHASE_STAGE.COMPLETED
+              return ok(data)
+            end
+          end
+        end
+        -- Events stay frozen while paused, so queued work never drains and the
+        -- handler's already-applied action would stall. commands.lua tags the
+        -- released result with GAME_PAUSED.
+        if game_controls.pause_reason() then
+          stage = PHASE_STAGE.COMPLETED
+          return ok(data)
         end
         return nil
       end,
@@ -344,6 +354,7 @@ local function anim_settle(data)
     settle = {
       on_game_update = function(work_mark)
         if game_events.work_settled(work_mark) then return ok(data) end
+        if game_controls.pause_reason() then return ok(data) end
         return nil
       end,
     },
@@ -591,7 +602,13 @@ local function play_hand_settle(seed)
       if stage == HAND_STAGE.COMPLETED then return nil end
       if not G or not G.STATES then return nil end
       if stage == HAND_STAGE.AWAITING_HAND_PLAYED then
-        if G.STATE ~= G.STATES.HAND_PLAYED then return nil end
+        if G.STATE ~= G.STATES.HAND_PLAYED then
+          if game_controls.pause_reason() then
+            stage = HAND_STAGE.COMPLETED
+            return scoring_result()
+          end
+          return nil
+        end
         stage = HAND_STAGE.RESOLVING
       end
       if G.STATE == G.STATES.HAND_PLAYED then
@@ -602,6 +619,10 @@ local function play_hand_settle(seed)
         -- real value with the post-ease zero.
         if chip_total_sampled == nil and type(total) == 'number' and total > 0 then
           chip_total_sampled = total
+        end
+        if game_controls.pause_reason() then
+          stage = HAND_STAGE.COMPLETED
+          return scoring_result()
         end
         return nil
       end
@@ -911,10 +932,22 @@ local function cash_out_settle(stage)
             return err("WRONG_PHASE", "Round evaluation ended before cash-out")
           end
           local button = round_eval and round_eval.cash_out_button()
-          if not button then return nil end
-          G.FUNCS.cash_out(button)
-          release_cash_out_ui(button)
-          stage = CASH_OUT_STAGE.AWAITING_SHOP
+          if button then
+            G.FUNCS.cash_out(button)
+            release_cash_out_ui(button)
+            stage = CASH_OUT_STAGE.AWAITING_SHOP
+          end
+        end
+        local pause_reason = game_controls.pause_reason()
+        if pause_reason then
+          if stage == CASH_OUT_STAGE.AWAITING_SHOP then
+            stage = CASH_OUT_STAGE.COMPLETED
+            return ok({ cashed_out = true })
+          end
+          -- The button was never pressed, so this action must not report success.
+          stage = CASH_OUT_STAGE.FAILED
+          return err("CANNOT_USE_NOW", "Cash-out was not pressed because the game is paused ("
+            .. tostring(pause_reason) .. "); a human must dismiss it and retry")
         end
         return nil
       end,
