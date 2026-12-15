@@ -4,6 +4,7 @@ local actions
 local game_events
 local jsonrpc
 local socket
+local decision_surface
 -- Bridge lifecycle. Only a running bridge pumps the socket and accepts
 -- requests; `init` may be retried after a failed start or a shutdown.
 local BRIDGE_STATE = { IDLE = 'idle', RUNNING = 'running' }
@@ -24,6 +25,8 @@ local pending_responses = {}
 -- unrelated queued events cannot stall completion.
 -- `timeout_seconds` is a stall watchdog for effects the game may legitimately
 -- never produce: `on_timeout` reports an error, never a synthesized result.
+-- A successful result is held until the next decision can be made, so a client
+-- can act on the response at once; settle conditions only track the action.
 local function run_settle_step(fn, work_mark)
   local success, result = pcall(fn, work_mark)
   if success then return result end
@@ -44,6 +47,15 @@ local function resolve_pending(pending, new_state, result)
   end
 end
 
+-- An overlay or pause waits on a human, who may never dismiss it, so it
+-- releases a held result instead of extending the wait, as does a readiness
+-- check that fails: the action already succeeded.
+local function next_decision_ready()
+  local success, surface = pcall(decision_surface)
+  if not success or surface then return true end
+  return G ~= nil and (G.OVERLAY_MENU ~= nil or (G.SETTINGS ~= nil and G.SETTINGS.paused == true))
+end
+
 local function update_pending_responses()
   if #pending_responses == 0 then return end
 
@@ -55,11 +67,15 @@ local function update_pending_responses()
   local now = love.timer.getTime()
   for _, pending in ipairs(waiting) do
     if pending.state == PENDING_STATE.WAITING then
-      local result = run_settle_step(pending.on_game_update, pending.work_mark)
+      local result = pending.held or run_settle_step(pending.on_game_update, pending.work_mark)
       if result == nil and pending.deadline and now >= pending.deadline then
         result = run_settle_step(pending.on_timeout)
       end
-      if result then resolve_pending(pending, PENDING_STATE.COMPLETED, result) end
+      if result and result.ok ~= false and not next_decision_ready() then
+        pending.held = result
+      elseif result then
+        resolve_pending(pending, PENDING_STATE.COMPLETED, result)
+      end
     end
   end
 end
@@ -121,6 +137,7 @@ function Commands.init(modules)
   game_events = modules.game_events
   jsonrpc = modules.jsonrpc
   socket = modules.socket
+  decision_surface = modules.state.decision_surface
   jsonrpc.configure({
     action = handle_request,
     state = modules.state.get_state_envelope,

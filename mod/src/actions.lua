@@ -306,7 +306,6 @@ local function target_settled(target)
   return G.STATE == G.STATES[target] and G.STATE_COMPLETE and true or false
 end
 
--- Screen wipes hide run transitions and keep the controller input-locked.
 local PHASE_STAGE = {
   QUEUED_WORK = 'queued_work',
   AWAITING_TARGET = 'awaiting_target',
@@ -327,7 +326,6 @@ local function phase_settle(target_phases, data)
           if game_events.work_settled(work_mark) then stage = PHASE_STAGE.AWAITING_TARGET end
           return nil
         end
-        if G.screenwipe then return nil end
         for _, target in ipairs(target_phases) do
           if target_settled(target) then
             stage = PHASE_STAGE.COMPLETED
