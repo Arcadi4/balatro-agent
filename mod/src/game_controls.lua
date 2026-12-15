@@ -32,6 +32,21 @@ function GameControls.can_accept_input()
   return true
 end
 
+-- EventManager skips events created before a pause, so queued game work stalls
+-- until a human dismisses the pause. Name the game flag and overlay holding it,
+-- using the same flags as can_accept_input, so callers can report why settling
+-- cannot proceed.
+function GameControls.pause_reason()
+  if not G then return nil end
+  if G.SETTINGS and G.SETTINGS.paused then
+    if G.OVERLAY_TUTORIAL then return 'TUTORIAL' end
+    if G.OVERLAY_MENU then return 'OVERLAY_MENU' end
+    return 'SETTINGS_PAUSED'
+  end
+  if G.OVERLAY_MENU then return 'OVERLAY_MENU' end
+  return nil
+end
+
 local function find_in_tree(node, action, seen)
   if type(node) ~= 'table' or seen[node] then return nil end
   seen[node] = true

@@ -5,6 +5,7 @@ local game_events
 local jsonrpc
 local socket
 local decision_surface
+local controls
 -- Bridge lifecycle. Only a running bridge pumps the socket and accepts
 -- requests; `init` may be retried after a failed start or a shutdown.
 local BRIDGE_STATE = { IDLE = 'idle', RUNNING = 'running' }
@@ -47,17 +48,29 @@ local function resolve_pending(pending, new_state, result)
   end
 end
 
--- An overlay or the tutorial waits on a human, who may never dismiss it, so it
+-- An overlay or pause waits on a human, who may never dismiss it, so it
 -- releases a held result instead of extending the wait, as does a readiness
--- check that fails: the action already succeeded. The bare pause flag is not a
--- signal: starting a run sets it for its own transition. The game-over overlay
--- is the restart decision itself, so it holds like any other surface.
+-- check that fails: the action already succeeded.
 local function next_decision_ready()
   local success, surface = pcall(decision_surface)
   if not success or surface then return true end
-  if not G then return false end
-  if G.OVERLAY_TUTORIAL then return true end
-  return G.OVERLAY_MENU ~= nil and not (G.STATES and G.STATE == G.STATES.GAME_OVER)
+  return G ~= nil and controls.pause_reason() ~= nil
+end
+
+-- A result released by a pause reports the applied action plus the reason the
+-- game cannot progress until a human dismisses it.
+local function with_pause_warning(result)
+  if not result or result.ok == false then return result end
+  local reason = controls.pause_reason()
+  if not reason then return result end
+  result.warnings = result.warnings or {}
+  result.warnings[#result.warnings + 1] = {
+    code = 'GAME_PAUSED',
+    message = 'The action was applied, but the game is paused (' .. reason
+      .. '); a human must dismiss it before play continues.',
+    details = { pause_reason = reason },
+  }
+  return result
 end
 
 local function update_pending_responses()
@@ -78,7 +91,7 @@ local function update_pending_responses()
       if result and result.ok ~= false and not next_decision_ready() then
         pending.held = result
       elseif result then
-        resolve_pending(pending, PENDING_STATE.COMPLETED, result)
+        resolve_pending(pending, PENDING_STATE.COMPLETED, with_pause_warning(result))
       end
     end
   end
@@ -142,6 +155,7 @@ function Commands.init(modules)
   jsonrpc = modules.jsonrpc
   socket = modules.socket
   decision_surface = modules.state.decision_surface
+  controls = modules.game_controls
   jsonrpc.configure({
     action = handle_request,
     state = modules.state.snapshot,
