@@ -146,8 +146,9 @@ interface SuccessorSection {
  *
  * The target is resolved once, before anything is sent, and its private
  * identity then carries every read and write in the call: an instance starting
- * or stopping mid-command cannot redirect the command, the settle poll, or the
- * successor URI this result points at.
+ * or stopping mid-command cannot redirect the command or the settle poll. The
+ * successor URI names the public index resolved at call time, so a remap during
+ * the call can make that URI address a different instance.
  */
 export async function commandWithSuccessor(
   bridge: BridgeClient,
