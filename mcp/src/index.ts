@@ -1,14 +1,7 @@
 #!/usr/bin/env bun
 
-import {
-  isJSONRPCNotification,
-  isJSONRPCRequest,
-  JSONRPC_VERSION,
-  McpServer,
-  PROTOCOL_VERSION_META_KEY,
-  UnsupportedProtocolVersionError,
-} from "@modelcontextprotocol/server"
-import { StdioServerTransport, serveStdio } from "@modelcontextprotocol/server/stdio"
+import { McpServer } from "@modelcontextprotocol/server"
+import { serveStdio } from "@modelcontextprotocol/server/stdio"
 
 import packageJson from "../package.json"
 import { BridgeClient } from "./bridge/socket-client.js"
@@ -16,44 +9,6 @@ import { autoContextEnabled } from "./flags.js"
 import { registerHandbookPrompt } from "./prompts/handbook.js"
 import { registerAllResources } from "./resources/index.js"
 import { registerAllTools } from "./tools/index.js"
-
-// SDK v2.0.0 skips version checks after pinning stdio; its modern version list is internal.
-const SUPPORTED_MODERN_PROTOCOL_VERSIONS: readonly string[] = ["2026-07-28"]
-
-class VersionGatedStdioTransport extends StdioServerTransport {
-  override async start(): Promise<void> {
-    const onmessage = this.onmessage
-    this.onmessage = (message) => {
-      if (!isJSONRPCRequest(message) && !isJSONRPCNotification(message)) {
-        onmessage?.(message)
-        return
-      }
-      const meta: unknown = message.params?._meta
-      const claimed =
-        typeof meta === "object" && meta !== null
-          ? (meta as Record<string, unknown>)[PROTOCOL_VERSION_META_KEY]
-          : undefined
-      if (typeof claimed !== "string" || SUPPORTED_MODERN_PROTOCOL_VERSIONS.includes(claimed)) {
-        onmessage?.(message)
-        return
-      }
-      const error = new UnsupportedProtocolVersionError({
-        supported: [...SUPPORTED_MODERN_PROTOCOL_VERSIONS],
-        requested: claimed,
-      })
-      this.onerror?.(error)
-      if (!isJSONRPCRequest(message)) return
-      void this.send({
-        jsonrpc: JSONRPC_VERSION,
-        id: message.id,
-        error: { code: error.code, message: error.message, data: error.data },
-      }).catch((cause: unknown) => {
-        this.onerror?.(cause instanceof Error ? cause : new Error(String(cause)))
-      })
-    }
-    await super.start()
-  }
-}
 
 const LIST_CACHE_HINT = { ttlMs: 60_000, cacheScope: "public" } as const
 
@@ -108,16 +63,11 @@ function createServer(bridge: BridgeClient, autoContext: boolean): McpServer {
 }
 
 async function main(): Promise<void> {
-  const bridge = new BridgeClient()
+  const bridge = new BridgeClient(packageJson.version)
   const autoContext = autoContextEnabled()
 
-  const reportError = (error: Error): void => {
-    process.stderr.write(`[balatro-mcp] ${error.message}\n`)
-  }
-
   const handle = serveStdio(() => createServer(bridge, autoContext), {
-    transport: new VersionGatedStdioTransport(),
-    onerror: reportError,
+    onerror: (error) => process.stderr.write(`[balatro-mcp] ${error.message}\n`),
   })
 
   // Shutdown is one-way: a trigger closes or joins the single cleanup, and never restarts it.

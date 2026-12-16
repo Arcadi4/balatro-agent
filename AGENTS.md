@@ -33,6 +33,7 @@ Bun installs and runs everything. `bunfig.toml` selects Bun for package executab
 - Every tool: title, strict Zod input schema, output schema where applicable, accurate annotations.
 - Hints: `readOnlyHint` for reads; `destructiveHint: true` only where a tool spends, discards, or irreversibly replaces game state — not for every state change, so selection, sorting, and reordering stay `false`; `idempotentHint` only when repeat-safe; `openWorldHint: true` for wiki, `false` for local game ops.
 - Machine-readable data in `structuredContent`; useful Markdown in text content.
+- Every tool handler answers with the shared envelope in `mcp/src/response.ts`: `toolOutputSchema(data)` for the output schema, `toolResult`/`toolError` to build results. Conditions the caller must notice without changing the outcome go in `warnings`, never as ad-hoc text.
 - Live-play guidance in `balatro_play_handbook`. Verify rules via wiki; do not duplicate static rule resources. Cache discovery/list and immutable resources.
 
 ## Lua mod

@@ -1,15 +1,16 @@
 import type { CallToolResult } from "@modelcontextprotocol/server"
 
 import type { BridgeClient } from "../bridge/socket-client.js"
+import { sessionWarnings } from "../bridge/version.js"
 import { autoContextEnabled } from "../flags.js"
 import { renderSuccessor } from "../resources/live.js"
 import {
   asRecord,
   asText,
-  defaultMarkdown,
   toolResult,
   withBridgeErrors,
   type CommandResultOptions,
+  type SuccessorSection,
 } from "../response.js"
 
 export interface SuccessorOptions extends CommandResultOptions {
@@ -132,9 +133,9 @@ async function settleState(
   }
 }
 
-interface SuccessorSection {
-  uri: string
-  markdown: string
+// An action with nothing to report still confirms that it ran.
+function commandMarkdown(data: Record<string, unknown>): string {
+  return Object.keys(data).length === 0 ? "Done." : JSON.stringify(data)
 }
 
 /**
@@ -157,7 +158,7 @@ export async function commandWithSuccessor(
   options: SuccessorOptions = {},
 ): Promise<CallToolResult> {
   return withBridgeErrors(
-    async () => {
+    async (warnings): Promise<{ data: Record<string, unknown>; next?: SuccessorSection }> => {
       const rule =
         options.successor === false
           ? undefined
@@ -167,6 +168,7 @@ export async function commandWithSuccessor(
       const target = await bridge.resolveInstance(options.instanceIndex)
       await bridge.connect(target.instance)
       const instanceId = target.instance.instance_id
+      warnings.push(...sessionWarnings(bridge, instanceId))
       let before: Record<string, unknown> | undefined
       if (rule?.changedField !== undefined) {
         try {
@@ -175,29 +177,22 @@ export async function commandWithSuccessor(
           before = undefined
         }
       }
-      const data = await bridge.command(kind, args, instanceId)
-      const envelope: Record<string, unknown> = { ok: true }
-      const record = asRecord(data)
-      if (record && Object.keys(record).length > 0) {
-        envelope.data = record
-      }
-      if (rule === undefined) return { envelope, successor: undefined }
+      const data = asRecord(await bridge.command(kind, args, instanceId)) ?? {}
+      if (rule === undefined) return { data }
       const outcome = await settleState(
         bridge,
         options.settleTimeoutMs ?? SETTLE_TIMEOUT_MS,
         options.pollMs ?? SETTLE_POLL_MS,
         instanceId,
       )
-      if (outcome.payload === undefined || outcome.surface === undefined) {
-        return { envelope, successor: undefined }
-      }
+      if (outcome.payload === undefined || outcome.surface === undefined) return { data }
       const section = rule.section === undefined ? outcome.surface : rule.section(outcome.surface)
-      if (section === undefined) return { envelope, successor: undefined }
+      if (section === undefined) return { data }
       if (
         rule.changedField !== undefined &&
         !changedCards(before, outcome.payload, rule.changedField)
       ) {
-        return { envelope, successor: undefined }
+        return { data }
       }
       // The caller-addressable form names the index it resolved, never the
       // private identity behind it.
@@ -205,29 +200,16 @@ export async function commandWithSuccessor(
         `balatro://instances/${target.instance_index}/${section}`,
         outcome.payload,
       )
-      envelope.next = {
-        uri: rendered.uri,
-        phase: typeof outcome.payload.phase === "string" ? outcome.payload.phase : "UNKNOWN",
+      return {
+        data,
+        next: {
+          uri: rendered.uri,
+          phase: typeof outcome.payload.phase === "string" ? outcome.payload.phase : "UNKNOWN",
+          markdown: rendered.markdown,
+        },
       }
-      const successor: SuccessorSection = {
-        uri: rendered.uri,
-        markdown: rendered.markdown,
-      }
-      return { envelope, successor }
     },
-    ({
-      envelope,
-      successor,
-    }: {
-      envelope: Record<string, unknown>
-      successor?: SuccessorSection
-    }) =>
-      toolResult(envelope, (result) => {
-        const formatBase = options.toMarkdown ?? defaultMarkdown
-        const base = formatBase(result)
-        if (successor === undefined) return base
-        const lines = [base, "", "---", "", `## Next: ${successor.uri}`, "", successor.markdown]
-        return lines.join("\n")
-      }),
+    ({ data, next }, warnings) =>
+      toolResult(data, options.toMarkdown ?? commandMarkdown, { next, warnings }),
   )
 }

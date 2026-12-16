@@ -2,32 +2,20 @@ import type { CallToolResult, McpServer, ToolAnnotations } from "@modelcontextpr
 import { z } from "zod"
 
 import type { BridgeClient } from "../bridge/socket-client.js"
-import { toolErrorSchema, toolResult, withBridgeErrors } from "../response.js"
+import { sessionWarnings } from "../bridge/version.js"
+import { toolOutputSchema, toolResult, withBridgeErrors } from "../response.js"
 import { instanceIndexInputSchema } from "./actions.js"
 import CONNECT_DESCRIPTION from "./descriptions/connect.txt" with { type: "text" }
 import DISCONNECT_DESCRIPTION from "./descriptions/disconnect.txt" with { type: "text" }
 
 const STATE_TIMEOUT_MS = 1_500
 
-const connectOutputSchema = z.union([
-  z
-    .object({
-      ok: z.literal(true),
-      instance_index: z.number().int().min(0),
-      phase: z.string(),
-    })
-    .strict(),
-  toolErrorSchema,
-])
-const disconnectOutputSchema = z.union([
-  z
-    .object({
-      ok: z.literal(true),
-      instance_index: z.number().int().min(0),
-    })
-    .strict(),
-  toolErrorSchema,
-])
+const connectOutputSchema = toolOutputSchema(
+  z.object({ instance_index: z.number().int().min(0), phase: z.string() }).strict(),
+)
+const disconnectOutputSchema = toolOutputSchema(
+  z.object({ instance_index: z.number().int().min(0) }).strict(),
+)
 
 const CONNECT_ANNOTATIONS = {
   readOnlyHint: false,
@@ -57,17 +45,17 @@ export async function connectGame(
   { instance_index: instanceIndex }: z.output<typeof instanceIndexInputSchema>,
 ): Promise<CallToolResult> {
   return withBridgeErrors(
-    async () => {
+    async (warnings) => {
       const target = await bridge.resolveInstance(instanceIndex)
       await bridge.connect(target.instance)
+      warnings.push(...sessionWarnings(bridge, target.instance.instance_id))
       const payload = await bridge.getState(STATE_TIMEOUT_MS, target.instance.instance_id)
       return {
         instance_index: target.instance_index,
         phase: typeof payload.phase === "string" ? payload.phase : "UNKNOWN",
       }
     },
-    ({ instance_index, phase }) =>
-      toolResult({ ok: true, instance_index, phase }, connectToMarkdown),
+    (data, warnings) => toolResult(data, connectToMarkdown, { warnings }),
   )
 }
 
@@ -81,7 +69,7 @@ export async function disconnectGame(
       bridge.disconnect(target.instance.instance_id)
       return { instance_index: target.instance_index }
     },
-    ({ instance_index }) => toolResult({ ok: true as const, instance_index }, disconnectToMarkdown),
+    (data) => toolResult(data, disconnectToMarkdown),
   )
 }
 
