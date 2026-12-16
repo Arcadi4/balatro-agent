@@ -31,6 +31,7 @@ local bridge_active = bridge_commands.init({
   actions = actions,
   game_events = game_events,
   state = state,
+  game_controls = game_controls,
   jsonrpc = load_module('jsonrpc'),
   socket = load_module(socket_module),
   socket_codec = load_module('socket_codec'),

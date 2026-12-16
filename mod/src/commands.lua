@@ -5,6 +5,7 @@ local game_events
 local jsonrpc
 local socket
 local decision_surface
+local controls
 -- Bridge lifecycle. Only a running bridge pumps the socket and accepts
 -- requests; `init` may be retried after a failed start or a shutdown.
 local BRIDGE_STATE = { IDLE = 'idle', RUNNING = 'running' }
@@ -47,17 +48,33 @@ local function resolve_pending(pending, new_state, result)
   end
 end
 
+local function surface_ready()
+  local success, surface = pcall(decision_surface)
+  return not success or surface ~= nil
+end
+
 -- An overlay or the tutorial waits on a human, who may never dismiss it, so it
 -- releases a held result instead of extending the wait, as does a readiness
--- check that fails: the action already succeeded. The bare pause flag is not a
--- signal: starting a run sets it for its own transition. The game-over overlay
--- is the restart decision itself, so it holds like any other surface.
+-- check that fails: the action already succeeded.
 local function next_decision_ready()
-  local success, surface = pcall(decision_surface)
-  if not success or surface then return true end
-  if not G then return false end
-  if G.OVERLAY_TUTORIAL then return true end
-  return G.OVERLAY_MENU ~= nil and not (G.STATES and G.STATE == G.STATES.GAME_OVER)
+  return surface_ready() or controls.pause_reason() ~= nil
+end
+
+-- A result released by a pause reports the applied action plus the reason the
+-- game cannot progress until a human dismisses it. An overlay that still offers
+-- a decision, such as game over, is not a pause.
+local function with_pause_warning(result)
+  if not result or result.ok == false or surface_ready() then return result end
+  local reason = controls.pause_reason()
+  if not reason then return result end
+  result.warnings = result.warnings or {}
+  result.warnings[#result.warnings + 1] = {
+    code = 'GAME_PAUSED',
+    message = 'The action was applied, but the game is paused (' .. reason
+      .. '); a human must dismiss it before play continues.',
+    details = { pause_reason = reason },
+  }
+  return result
 end
 
 local function update_pending_responses()
@@ -78,7 +95,7 @@ local function update_pending_responses()
       if result and result.ok ~= false and not next_decision_ready() then
         pending.held = result
       elseif result then
-        resolve_pending(pending, PENDING_STATE.COMPLETED, result)
+        resolve_pending(pending, PENDING_STATE.COMPLETED, with_pause_warning(result))
       end
     end
   end
@@ -95,6 +112,18 @@ local function handle_request(method, params, request_id, send, owner)
       ok = false,
       error_code = 'UNKNOWN_METHOD',
       error_message = 'Unknown method: ' .. tostring(method),
+    }
+  end
+
+  -- An overlay that waits on a human blocks every game control, so no action
+  -- may act through it; the handshake still answers.
+  local pause_reason = method ~= 'connect' and not surface_ready() and controls.pause_reason()
+  if pause_reason then
+    return {
+      ok = false,
+      error_code = 'CANNOT_USE_NOW',
+      error_message = 'The game is paused (' .. pause_reason
+        .. '); a human must dismiss it before play continues.',
     }
   end
 
@@ -142,6 +171,7 @@ function Commands.init(modules)
   jsonrpc = modules.jsonrpc
   socket = modules.socket
   decision_surface = modules.state.decision_surface
+  controls = modules.game_controls
   jsonrpc.configure({
     action = handle_request,
     state = modules.state.snapshot,
