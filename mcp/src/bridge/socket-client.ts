@@ -201,6 +201,8 @@ export class BridgeClient {
       await this.request(this.requireReady(instanceId), "get_state", undefined, timeoutMs),
     )
     if (!result) throw new BridgeError("PROTOCOL_MISMATCH", "State response is not an object")
+    if (typeof result.phase !== "string" || result.phase.trim() === "")
+      throw new BridgeError("PROTOCOL_MISMATCH", "State response has no valid game phase")
     return result
   }
 
