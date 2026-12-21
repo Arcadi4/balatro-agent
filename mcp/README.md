@@ -58,7 +58,7 @@ Missing wiki articles return `-32602` with the requested URI; HTTP and network f
 
 ## Development
 
-Install [Bun](https://bun.com) 1.4.2 or later, then run these commands in `mcp/`:
+Install the [Bun](https://bun.com) version specified by `packageManager` in the root `package.json`. Run these commands from the repository root:
 
 ```sh
 bun install --frozen-lockfile
@@ -68,7 +68,7 @@ bun run dev
 bun run build
 ```
 
-The build produces `dist/balatro-mcp` and `dist/balatro` (`dist/balatro-mcp.exe` and `dist/balatro.exe` on Windows) and requires no Node runtime.
+The build produces `mcp/dist/balatro-mcp` and `mcp/dist/balatro` (`.exe` on Windows) and requires no Node runtime.
 
 ## Releases
 
