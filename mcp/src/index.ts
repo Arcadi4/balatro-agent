@@ -69,7 +69,7 @@ function createServer(
 
   registerAllTools(server, bridge, autoContext)
   registerAllResources(server, resources)
-  if (resourceTools) registerResourceReadTool(server, bridge)
+  if (resourceTools) registerResourceReadTool(server, resources)
   registerHandbookPrompt(server)
   return server
 }

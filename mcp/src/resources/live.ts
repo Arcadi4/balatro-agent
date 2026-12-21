@@ -5,7 +5,7 @@ import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
 import { sessionWarnings } from "../bridge/version.js"
 import { pauseLabel, pauseReasonOf } from "../pause.js"
 import { asRecord, asText, withWarningsMarkdown, type ToolWarning } from "../response.js"
-import type { ResourceDefinition } from "./catalog.js"
+import type { ResourceBatch, ResourceDefinition } from "./catalog.js"
 
 type LiveRenderer = (payload: Record<string, unknown>, uri: string) => string
 
@@ -25,33 +25,33 @@ function unavailable(uri: string, phase: string, message: string): ProtocolError
   })
 }
 
-/**
- * A game snapshot plus the instance it was taken from, so a batch of live
- * reads reuses one bridge round-trip without ever serving another
- * instance's state under the wrong URI.
- */
-export interface CachedLiveState {
-  instanceId: string
-  payload: Record<string, unknown>
-}
-
 function markdownContents(uri: URL, markdown: string) {
   return { contents: [{ uri: uri.toString(), mimeType: "text/markdown", text: markdown }] }
 }
 
-export async function readLiveResource(
+async function readLiveResource(
   bridge: BridgeClient,
   uri: URL,
   instanceIndex: number | undefined,
   render: LiveRenderer,
+  batch?: ResourceBatch,
 ): Promise<{ contents: Array<{ uri: string; mimeType: string; text: string }> }> {
   const uriString = uri.toString()
   let warnings: ToolWarning[] = []
   try {
-    const target = await bridge.resolveInstance(instanceIndex)
-    await bridge.connect(target.instance)
-    warnings = sessionWarnings(bridge, target.instance.instance_id)
-    const payload = await bridge.getState(STATE_TIMEOUT_MS, target.instance.instance_id)
+    const instances = batch && (batch.instances ??= await bridge.listInstances())
+    const { instance } = await bridge.resolveInstance(instanceIndex, instances)
+    const id = instance.instance_id
+    let payload = batch?.states.get(id)
+    if (payload === undefined) {
+      await bridge.connect(instance)
+      warnings = sessionWarnings(bridge, id)
+      if (batch) {
+        for (const warning of warnings) batch.warnings.set(warning.message, warning)
+      }
+      payload = await bridge.getState(STATE_TIMEOUT_MS, id)
+      batch?.states.set(id, payload)
+    }
     const phase = phaseOf(payload)
     if (MENU_PHASES.has(phase)) {
       throw unavailable(
@@ -60,7 +60,8 @@ export async function readLiveResource(
         "Balatro is not in a run; start or continue a game to read this resource.",
       )
     }
-    return markdownContents(uri, withWarningsMarkdown(render(payload, uriString), warnings))
+    const markdown = render(payload, uriString)
+    return markdownContents(uri, batch ? markdown : withWarningsMarkdown(markdown, warnings))
   } catch (error) {
     const failure =
       error instanceof BridgeError
@@ -73,81 +74,12 @@ export async function readLiveResource(
           )
         : error
     // A failed read through a mismatched session still has to report the mismatch.
-    if (warnings.length === 0 || !(failure instanceof ProtocolError)) throw failure
+    if (batch || warnings.length === 0 || !(failure instanceof ProtocolError)) throw failure
     throw new ProtocolError(failure.code, withWarningsMarkdown(failure.message, warnings), {
       ...asRecord(failure.data),
       warnings,
     })
   }
-}
-
-export async function readLiveResourceUri(
-  bridge: BridgeClient,
-  uri: string,
-  cachedState?: CachedLiveState,
-): Promise<
-  { uri: string; markdown: string; state: Record<string, unknown>; instanceId: string } | undefined
-> {
-  const scoped = SCOPED_SECTION.exec(uri)
-  const section = scoped?.[2] ?? UNSCOPED_SECTION.exec(uri)?.[1]
-  const definition = liveResourceFor(section)
-  if (!definition) return undefined
-
-  const scopedInstance = scoped?.[1]
-  let instanceId: string
-  if (scopedInstance !== undefined && Number.isSafeInteger(Number(scopedInstance))) {
-    const index = Number(scopedInstance)
-    if (typeof bridge.resolveInstance === "function") {
-      const target = await bridge.resolveInstance(index)
-      if (typeof bridge.connect === "function") await bridge.connect(target.instance)
-      instanceId = target.instance.instance_id
-    } else {
-      instanceId = scopedInstance
-    }
-  } else if (scopedInstance !== undefined) {
-    instanceId = scopedInstance
-  } else if (cachedState?.instanceId !== undefined) {
-    instanceId = cachedState.instanceId
-  } else if (typeof bridge.resolveInstance === "function") {
-    const target = await bridge.resolveInstance(undefined)
-    if (typeof bridge.connect === "function") await bridge.connect(target.instance)
-    instanceId = target.instance.instance_id
-  } else {
-    const selected = legacySelectedInstanceId(bridge)
-    if (selected !== undefined) {
-      instanceId = selected
-    } else {
-      instanceId = "0"
-    }
-  }
-
-  let payload: Record<string, unknown>
-  if (cachedState?.instanceId === instanceId) {
-    payload = cachedState.payload
-  } else {
-    try {
-      payload = await bridge.getState(STATE_TIMEOUT_MS, instanceId)
-    } catch (error) {
-      if (error instanceof BridgeError) {
-        throw new ProtocolError(ProtocolErrorCode.InternalError, error.message, {
-          error_code: error.code,
-          uri,
-          instance_id: instanceId,
-        })
-      }
-      throw error
-    }
-  }
-
-  const phase = phaseOf(payload)
-  if (MENU_PHASES.has(phase)) {
-    throw unavailable(
-      uri,
-      phase,
-      "Balatro is not in a run; start or continue a game to read this resource.",
-    )
-  }
-  return { uri, markdown: definition.render(payload, uri), state: payload, instanceId }
 }
 
 const EDITION_NAMES: Record<string, string> = {
@@ -1031,7 +963,7 @@ export function liveResources(
   })
 
   return [
-    ...LIVE_RESOURCES.map((definition) => ({
+    ...LIVE_RESOURCES.map((definition): ResourceDefinition => ({
       name: `${definition.name}-single`,
       uri: `balatro://${definition.name}`,
       metadata: {
@@ -1039,7 +971,8 @@ export function liveResources(
         description: `${definition.description} Requires exactly one live Balatro instance.`,
         mimeType: "text/markdown",
       },
-      read: (uri: URL) => readLiveResource(bridge, uri, undefined, definition.render),
+      read: (uri, _variables, batch) =>
+        readLiveResource(bridge, uri, undefined, definition.render, batch),
     })),
     {
       name: "instances",
@@ -1050,22 +983,26 @@ export function liveResources(
           "Live Balatro instances numbered oldest-first from 0, with connected instances marked. Indices are recomputed on discovery.",
         mimeType: "text/markdown",
       },
-      read: async (uri: URL) => {
+      read: async (uri, _variables, batch) => {
         // Listing never dials: only sessions a tool or read already opened
         // report a version, so the connected marks stay meaningful.
-        const instances = await discover()
-        const warnings = new Map(
-          instances
-            .flatMap((instance) => sessionWarnings(bridge, instance.instance_id))
-            .map((warning) => [warning.message, warning]),
-        )
+        const instances = batch ? (batch.instances ??= await discover()) : await discover()
+        const warnings = batch?.warnings ?? new Map<string, ToolWarning>()
+        for (const instance of instances) {
+          for (const warning of sessionWarnings(bridge, instance.instance_id)) {
+            warnings.set(warning.message, warning)
+          }
+        }
         const listing = instancesToMarkdown(
           instances.map((instance, instance_index) => ({
             instance_index,
             connected: bridge.isConnected(instance.instance_id),
           })),
         )
-        return markdownContents(uri, withWarningsMarkdown(listing, [...warnings.values()]))
+        return markdownContents(
+          uri,
+          batch ? listing : withWarningsMarkdown(listing, [...warnings.values()]),
+        )
       },
     },
     {
@@ -1076,7 +1013,7 @@ export function liveResources(
         description: "Live state for a discovery-relative, 0-based Balatro instance index.",
         mimeType: "text/markdown",
       },
-      read: (uri, variables) => {
+      read: (uri, variables, batch) => {
         const instanceIndex = variables.instance_index
         const section = variables.section
         if (
@@ -1094,7 +1031,7 @@ export function liveResources(
         if (definition === undefined) {
           throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Unknown live resource section")
         }
-        return readLiveResource(bridge, uri, Number(instanceIndex), definition.render)
+        return readLiveResource(bridge, uri, Number(instanceIndex), definition.render, batch)
       },
     },
   ]
@@ -1144,11 +1081,4 @@ export function observeLiveInstances(
       clearInterval(discoveryTimer)
     },
   }
-}
-
-function legacySelectedInstanceId(bridge: BridgeClient): string | undefined {
-  const legacy = bridge as unknown as { getSelectedInstanceId?: () => string | undefined }
-  return typeof legacy.getSelectedInstanceId === "function"
-    ? legacy.getSelectedInstanceId()
-    : undefined
 }

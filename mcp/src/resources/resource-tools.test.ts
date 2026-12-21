@@ -1,229 +1,148 @@
 import { expect, test } from "bun:test"
 
-import type { McpServer } from "@modelcontextprotocol/server"
+import { BridgeClient, BridgeError } from "../bridge/socket-client.js"
+import { createResources } from "./index.js"
+import { executeReadResource } from "./resource-tools.js"
 
-import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
-import { asRecord } from "../response.js"
-import {
-  executeReadResource,
-  registerResourceReadTool,
-  RESOURCE_TOOL_ANNOTATIONS,
-} from "./resource-tools.js"
-
-function mockBridge(state: Record<string, unknown> = {}): BridgeClient {
-  return {
-    getSelectedInstanceId: () => "instance-1",
-    getState: async () => ({
-      phase: "SELECTING_HAND",
-      ante: 1,
-      money: 4,
-      hands: 4,
-      discards: 3,
-      hand: [],
-      jokers: [],
-      consumables: [],
-      ...state,
-    }),
-  } as unknown as BridgeClient
+function game(ids = ["alpha"], phase = "SELECTING_HAND") {
+  const bridge = new BridgeClient("test")
+  const requested: string[] = []
+  bridge.listInstances = async () =>
+    ids.map((instance_id) => ({ instance_id, endpoint: "local", updated_at: 0 }))
+  bridge.connect = async () => {}
+  bridge.getState = async (_timeout, id) => {
+    requested.push(id)
+    return { phase, ante: id === "beta" ? 9 : 1, hand: [], jokers: [], consumables: [] }
+  }
+  return { bridge, requested, resources: createResources(bridge) }
 }
 
-test("registers generic read resource tool with proper annotations", () => {
-  let registeredToolName: string | undefined
-  let registeredConfig: unknown
-
-  const server = {
-    registerTool(name: string, config: unknown) {
-      registeredToolName = name
-      registeredConfig = config
-    },
-  } as unknown as McpServer
-
-  registerResourceReadTool(server, mockBridge())
-
-  expect(registeredToolName).toBe("balatro_read_resource")
-  expect(registeredConfig).toMatchObject({
-    title: "Read Balatro Resource",
-    annotations: RESOURCE_TOOL_ANNOTATIONS,
-  })
-  expect(RESOURCE_TOOL_ANNOTATIONS.readOnlyHint).toBe(true)
-  expect(RESOURCE_TOOL_ANNOTATIONS.idempotentHint).toBe(true)
-})
-
 test("reads a single live resource URI", async () => {
-  const bridge = mockBridge()
-  const result = await executeReadResource(bridge, ["balatro://turn"])
-
-  expect(result.isError).toBeUndefined()
-  const structured = asRecord(result.structuredContent)?.data as {
-    results: Array<{ uri: string; markdown: string }>
-  }
-  expect(structured.results).toHaveLength(1)
-  expect(structured.results[0]?.uri).toBe("balatro://turn")
-  expect(structured.results[0]?.markdown).toContain("# Turn")
-  const textContent = result.content[0] as { type: "text"; text: string }
-  expect(textContent.text).toContain("# Turn")
+  const result = await executeReadResource(game().resources, ["balatro://turn"])
+  expect(result.structuredContent).toMatchObject({
+    ok: true,
+    data: { results: [{ uri: "balatro://turn", markdown: expect.stringContaining("# Turn") }] },
+  })
+  expect(result.content[0]).toMatchObject({ text: expect.stringContaining("# Turn") })
 })
 
-test("reads multiple resource URIs in one call and combines outputs", async () => {
-  const bridge = mockBridge()
-  const result = await executeReadResource(bridge, ["balatro://turn", "balatro://decks"])
-
-  expect(result.isError).toBeUndefined()
-  const structured = asRecord(result.structuredContent)?.data as {
-    results: Array<{ uri: string; markdown: string }>
-  }
-  expect(structured.results).toHaveLength(2)
-  expect(structured.results[0]?.uri).toBe("balatro://turn")
-  expect(structured.results[1]?.uri).toBe("balatro://decks")
-  expect(structured.results[1]?.markdown).toContain("Balatro Decks Reference")
-
-  const textContent = result.content[0] as { type: "text"; text: string }
-  const combinedText = textContent.text
-  expect(combinedText).toContain("# Turn")
-  expect(combinedText).toContain("---")
-  expect(combinedText).toContain("Balatro Decks Reference")
+test("combines live and reference reads in request order", async () => {
+  const result = await executeReadResource(game().resources, ["balatro://turn", "balatro://decks"])
+  expect(result.structuredContent).toMatchObject({
+    ok: true,
+    data: { results: [{ uri: "balatro://turn" }, { uri: "balatro://decks" }] },
+  })
+  expect(result.content[0]).toMatchObject({
+    text: expect.stringMatching(/# Turn.*---.*Balatro Decks Reference/s),
+  })
 })
 
-test("reads card modifiers subresources", async () => {
-  const bridge = mockBridge()
-  const result = await executeReadResource(bridge, [
+test("reads card modifier subresources without a game", async () => {
+  const result = await executeReadResource(game([]).resources, [
     "balatro://card_modifiers",
     "balatro://card_modifiers/enhancements",
   ])
-
-  expect(result.isError).toBeUndefined()
-  const structured = asRecord(result.structuredContent)?.data as {
-    results: Array<{ uri: string; markdown: string }>
-  }
-  expect(structured.results).toHaveLength(2)
-  expect(structured.results[0]?.uri).toBe("balatro://card_modifiers")
-  expect(structured.results[1]?.uri).toBe("balatro://card_modifiers/enhancements")
-  expect(structured.results[1]?.markdown).toContain("Enhancement")
-})
-
-test("reads postgame listing resource", async () => {
-  const bridge = mockBridge()
-  const result = await executeReadResource(bridge, ["postgame://"])
-
-  expect(result.isError).toBeUndefined()
-  const structured = asRecord(result.structuredContent)?.data as {
-    results: Array<{ uri: string; markdown: string }>
-  }
-  expect(structured.results).toHaveLength(1)
-  expect(structured.results[0]?.uri).toBe("postgame://")
-  expect(structured.results[0]?.markdown).toContain("Post-Game")
-})
-
-test("rejects unsupported URI schemes with actionable error", async () => {
-  const bridge = mockBridge()
-  const result = await executeReadResource(bridge, ["https://example.com"])
-
-  expect(result.isError).toBe(true)
-  const structured = result.structuredContent as { error_code: string; message: string }
-  expect(structured.error_code).toBe("INVALID_URI")
-  expect(structured.message).toContain("Unsupported URI scheme")
-})
-
-test("rejects unknown balatro:// URIs with actionable error listing valid options", async () => {
-  const bridge = mockBridge()
-  const result = await executeReadResource(bridge, ["balatro://not_a_resource"])
-
-  expect(result.isError).toBe(true)
-  const structured = result.structuredContent as { error_code: string; message: string }
-  expect(structured.error_code).toBe("INVALID_URI")
-  expect(structured.message).toContain("Unknown Balatro resource URI")
-  expect(structured.message).toContain("balatro://turn")
-})
-
-test("rejects live resource reads during MENU phase with UNAVAILABLE error", async () => {
-  const bridge = mockBridge({ phase: "MENU" })
-  const result = await executeReadResource(bridge, ["balatro://hand"])
-
-  expect(result.isError).toBe(true)
-  const structured = result.structuredContent as { error_code: string; message: string }
-  expect(structured.error_code).toBe("UNAVAILABLE")
-  expect(structured.message).toContain("Balatro is not in a run")
-})
-
-test("rejects invalid postgame URI with INVALID_URI error", async () => {
-  const bridge = mockBridge()
-  const result = await executeReadResource(bridge, ["postgame://not_an_index"])
-
-  expect(result.isError).toBe(true)
-  const structured = result.structuredContent as { error_code: string; message: string }
-  expect(structured.error_code).toBe("INVALID_URI")
-  expect(structured.message).toContain("Resource URI postgame://not_an_index is invalid")
-})
-
-test("handles bridge errors gracefully", async () => {
-  const bridge = {
-    getSelectedInstanceId: () => "instance-1",
-    getState: async () => {
-      throw new BridgeError("GAME_NOT_RUNNING", "Balatro is not running")
+  expect(result.structuredContent).toMatchObject({
+    ok: true,
+    data: {
+      results: [
+        { uri: "balatro://card_modifiers" },
+        {
+          uri: "balatro://card_modifiers/enhancements",
+          markdown: expect.stringContaining("Enhancement"),
+        },
+      ],
     },
-  } as unknown as BridgeClient
-
-  const result = await executeReadResource(bridge, ["balatro://turn"])
-
-  expect(result.isError).toBe(true)
-  const structured = result.structuredContent as { error_code: string; message: string }
-  expect(structured.error_code).toBe("GAME_NOT_RUNNING")
-  expect(structured.message).toBe("Balatro is not running")
+  })
 })
 
-test("does not reuse one instance's cached state for another instance", async () => {
-  const requested: Array<string | undefined> = []
-  const bridge = {
-    getSelectedInstanceId: () => "alpha",
-    getState: async (_timeout: number, instanceId?: string) => {
-      requested.push(instanceId)
-      return {
-        phase: "SELECTING_HAND",
-        ante: instanceId === "beta" ? 9 : 1,
-        money: 10,
-        hand: [],
-        jokers: [],
-        consumables: [],
-      }
-    },
-  } as unknown as BridgeClient
+test("reads the postgame listing without a game", async () => {
+  const result = await executeReadResource(game([]).resources, ["postgame://"])
+  expect(result.structuredContent).toMatchObject({
+    ok: true,
+    data: { results: [{ uri: "postgame://", markdown: expect.stringContaining("Post-Game") }] },
+  })
+})
 
-  const result = await executeReadResource(bridge, [
+test("rejects unsupported, unknown and invalid resource URIs", async () => {
+  for (const uri of [
+    "https://example.com",
+    "balatro://not_a_resource",
+    "postgame://not_an_index",
     "balatro://instances/alpha/turn",
-    "balatro://instances/beta/turn",
-  ])
-
-  const structured = asRecord(result.structuredContent)?.data as {
-    results: Array<{ uri: string; markdown: string }>
+  ]) {
+    const result = await executeReadResource(game().resources, [uri])
+    expect(result.isError).toBe(true)
+    expect(result.structuredContent).toMatchObject({
+      ok: false,
+      error_code: "INVALID_URI",
+      details: { uri },
+    })
   }
-  expect(structured.results[0]?.markdown).toContain("**Ante:** 1")
-  expect(structured.results[1]?.markdown).toContain("**Ante:** 9")
-  expect(requested).toEqual(["alpha", "beta"])
 })
 
-test("reuses one snapshot for same-instance reads in a single call", async () => {
-  const requested: Array<string | undefined> = []
-  const bridge = {
-    getSelectedInstanceId: () => "alpha",
-    getState: async (_timeout: number, instanceId?: string) => {
-      requested.push(instanceId)
-      return {
-        phase: "SELECTING_HAND",
-        ante: 4,
-        money: 10,
-        hand: [],
-        jokers: [],
-        consumables: [],
-      }
-    },
-  } as unknown as BridgeClient
+test("rejects live reads during MENU with UNAVAILABLE", async () => {
+  const result = await executeReadResource(game(["alpha"], "MENU").resources, ["balatro://hand"])
+  expect(result.structuredContent).toMatchObject({
+    ok: false,
+    error_code: "UNAVAILABLE",
+    details: { phase: "MENU" },
+  })
+})
 
-  const result = await executeReadResource(bridge, [
+test("retains bridge diagnostics on a failed read", async () => {
+  const { bridge, resources } = game()
+  bridge.getState = async () => {
+    throw new BridgeError("GAME_NOT_RUNNING", "Balatro is not running")
+  }
+  const result = await executeReadResource(resources, ["balatro://turn"])
+  expect(result.isError).toBe(true)
+  expect(result.structuredContent).toMatchObject({
+    error_code: "GAME_NOT_RUNNING",
+    message: "Balatro is not running",
+  })
+})
+
+test("pins one discovery and one snapshot per game across interleaved reads", async () => {
+  const ids = ["alpha", "beta"]
+  const { resources, requested, bridge } = game(ids)
+  const getState = bridge.getState.bind(bridge)
+  bridge.getState = async (timeout, id) => {
+    ids.reverse()
+    return getState(timeout, id)
+  }
+  const result = await executeReadResource(resources, [
+    "balatro://instances/0/turn",
+    "balatro://instances/1/turn",
+    "balatro://instances/0/hand",
+  ])
+  expect(result.structuredContent).toMatchObject({
+    ok: true,
+    data: {
+      results: [
+        { markdown: expect.stringContaining("**Ante:** 1") },
+        { markdown: expect.stringContaining("**Ante:** 9") },
+        { uri: "balatro://instances/0/hand" },
+      ],
+    },
+  })
+  expect(requested).toEqual(["alpha", "beta"])
+  const ambiguous = await executeReadResource(resources, [
+    "balatro://instances/0/turn",
+    "balatro://hand",
+  ])
+  expect(ambiguous.structuredContent).toMatchObject({ error_code: "INSTANCE_SELECTION_REQUIRED" })
+})
+
+test("shares a snapshot across aliases only within one call", async () => {
+  const { requested, resources } = game()
+  const result = await executeReadResource(resources, [
     "balatro://turn",
     "balatro://hand",
-    "balatro://instances/alpha/run",
+    "balatro://instances/0/run",
   ])
-
   expect(result.isError).toBeUndefined()
   expect(requested).toEqual(["alpha"])
+  await executeReadResource(resources, ["balatro://turn"])
+  expect(requested).toEqual(["alpha", "alpha"])
 })

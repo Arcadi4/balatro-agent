@@ -157,8 +157,11 @@ export class BridgeClient {
     return await discoverBridgeInstances()
   }
 
-  async resolveInstance(instanceIndex?: number): Promise<ResolvedInstance> {
-    const instances = await this.listInstances()
+  async resolveInstance(
+    instanceIndex?: number,
+    discovered?: readonly BridgeInstance[],
+  ): Promise<ResolvedInstance> {
+    const instances = discovered ?? (await this.listInstances())
     if (instances.length === 0) throw gameNotRunning()
     const available = instances.map((instance, index) => ({
       instance_index: index,
