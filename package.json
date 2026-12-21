@@ -18,7 +18,7 @@
     "format": "bun --bun vp fmt",
     "build:release": "bun run --workspaces build:release",
     "ci:nexus": "vpx ./scripts/ci/nexus-metadata.ts",
-    "prepare": "vp config"
+    "prepare": "bun --bun vp config"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

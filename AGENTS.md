@@ -15,7 +15,7 @@ Live state ships as resources: `balatro://instances`, `balatro://instances/{inst
 
 The root `package.json` is a private Bun workspace manifest. Root scripts use `vpx`. Builds, type checks and tests use `bun run --workspaces`; `dev` runs directly in `mcp/` to preserve MCP stdio. Keep shared tool versions in the root catalog. `mcp/package.json` and `mod/manifest.json` are the only release version sources.
 
-Bun installs and runs everything. `bunfig.toml` selects Bun for package executables, and Bun's built-in Node compatibility API covers the remaining `node:` imports. No Node in the MCP build job: simple CI steps stay inline shell, while the Nexus metadata resolution runs as a `vpx` script in the publishing job, where Node/npm already exist. Shared lint and format settings live in the root `vite.config.ts`, with package differences as overrides; `mcp/README.md` owns the release flow.
+Bun installs dependencies and runs workspace tasks. Use `bun --bun` for package executables in the MCP build job, which has no Node setup. Do not force Bun globally in `bunfig.toml`: the `vpx` script loader requires Node APIs. The publishing job uses Node/npm for Nexus metadata and registry publishing. Shared lint and format settings live in the root `vite.config.ts`, with package differences as overrides; `mcp/README.md` owns the release flow.
 
 `BALATRO_DIR` and `BALATRO_SAVE` override the macOS defaults used by `doctor` and `run`.
 
