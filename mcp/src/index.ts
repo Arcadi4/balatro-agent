@@ -8,8 +8,13 @@ import { BridgeClient } from "./bridge/socket-client.js"
 import { parseServerOptions, type ServerOptions } from "./flags.js"
 import { startHttpServer } from "./http.js"
 import { registerHandbookPrompt } from "./prompts/handbook.js"
-import { registerAllResources } from "./resources/index.js"
-import { registerResourceReadTool } from "./resources/resource-tools.js"
+import type { ResourceDefinition } from "./resources/catalog.js"
+import {
+  createResources,
+  observeLiveInstances,
+  registerAllResources,
+  registerResourceReadTool,
+} from "./resources/index.js"
 import { registerAllTools } from "./tools/index.js"
 
 const LIST_CACHE_HINT = { ttlMs: 60_000, cacheScope: "public" } as const
@@ -31,6 +36,7 @@ const INSTANCE_TARGETING_GUIDANCE =
 
 function createServer(
   bridge: BridgeClient,
+  resources: readonly ResourceDefinition[],
   { autoContext, resourceTools }: ServerOptions,
 ): McpServer {
   const server = new McpServer(
@@ -62,7 +68,7 @@ function createServer(
   )
 
   registerAllTools(server, bridge, autoContext)
-  registerAllResources(server, bridge)
+  registerAllResources(server, resources)
   if (resourceTools) registerResourceReadTool(server, bridge)
   registerHandbookPrompt(server)
   return server
@@ -75,16 +81,27 @@ function reportError(error: Error): void {
 async function main(): Promise<void> {
   const options = parseServerOptions()
   const bridge = new BridgeClient(packageJson.version)
-  const factory = () => createServer(bridge, options)
+  let notify: (() => void) | undefined
+  const observer = observeLiveInstances(bridge, () => notify?.(), reportError)
+  const resources = createResources(bridge, observer.discover)
+  const factory = () => createServer(bridge, resources, options)
   const shutdown = Promise.withResolvers<void>()
   try {
     let handle: { close(): Promise<void> }
     if (options.transport === "http") {
       const http = startHttpServer(factory, options, reportError)
+      notify = http.resourcesChanged
       handle = http
       process.stderr.write(`[balatro-mcp] Listening at ${http.url.href} (Ctrl+C to stop)\n`)
     } else {
-      handle = serveStdio(factory, { onerror: reportError })
+      handle = serveStdio(
+        () => {
+          const server = factory()
+          notify = () => server.sendResourceListChanged()
+          return server
+        },
+        { onerror: reportError },
+      )
       process.stdin.once("end", shutdown.resolve)
     }
     process.once("SIGINT", () => shutdown.resolve())
@@ -92,6 +109,7 @@ async function main(): Promise<void> {
     await shutdown.promise
     await handle.close()
   } finally {
+    observer.close()
     await bridge.dispose()
   }
 }

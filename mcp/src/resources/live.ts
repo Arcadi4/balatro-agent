@@ -1,6 +1,4 @@
-import { ResourceTemplate } from "@modelcontextprotocol/server"
-import type { McpServer } from "@modelcontextprotocol/server"
-import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server"
+import { ProtocolError, ProtocolErrorCode, ResourceTemplate } from "@modelcontextprotocol/server"
 
 import type { BridgeInstance } from "../bridge/registry.js"
 import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
@@ -1102,12 +1100,12 @@ export function liveResources(
   ]
 }
 
-/**
- * Opts the MCP server into live discovery: polls the registry and emits
- * `resources/list_changed` when the instance set changes. Standalone readers
- * use the returned discover function without any polling or notifications.
- */
-export function observeLiveInstances(server: McpServer, bridge: BridgeClient): DiscoverInstances {
+/** One observer per transport, not one per HTTP exchange. */
+export function observeLiveInstances(
+  bridge: BridgeClient,
+  notify: () => void,
+  onerror: (error: Error) => void,
+) {
   let previousInstances: string | undefined
   // onclose may close while a tick awaits, so the promise callbacks re-read this state.
   let discoveryState: "idle" | "refreshing" | "closed" = "idle"
@@ -1116,7 +1114,7 @@ export function observeLiveInstances(server: McpServer, bridge: BridgeClient): D
     const signature = instances.map(({ instance_id }) => instance_id).join("\n")
     if (discoveryState !== "closed") {
       if (previousInstances !== undefined && previousInstances !== signature) {
-        server.sendResourceListChanged()
+        notify()
       }
       previousInstances = signature
     }
@@ -1128,7 +1126,7 @@ export function observeLiveInstances(server: McpServer, bridge: BridgeClient): D
     await discover()
       .catch((error: unknown) => {
         if (discoveryState !== "closed") {
-          server.server.onerror?.(error instanceof Error ? error : new Error(String(error)))
+          onerror(error instanceof Error ? error : new Error(String(error)))
         }
       })
       .finally(() => {
@@ -1138,15 +1136,14 @@ export function observeLiveInstances(server: McpServer, bridge: BridgeClient): D
   // Registry heartbeats and expiry change template listings without SDK registrations.
   const discoveryTimer = setInterval(() => void refresh(), 1_000)
   discoveryTimer.unref()
-  const onclose = server.server.onclose
-  server.server.onclose = () => {
-    if (discoveryState === "closed") return
-    discoveryState = "closed"
-    clearInterval(discoveryTimer)
-    onclose?.()
-  }
   void refresh()
-  return discover
+  return {
+    discover,
+    close() {
+      discoveryState = "closed"
+      clearInterval(discoveryTimer)
+    },
+  }
 }
 
 function legacySelectedInstanceId(bridge: BridgeClient): string | undefined {
