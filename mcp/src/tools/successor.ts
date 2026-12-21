@@ -123,9 +123,13 @@ const modWarningsSchema = z.array(toolWarningSchema)
 function parseModWarnings(raw: unknown): ToolWarning[] {
   if (raw === undefined) return []
   const parsed = modWarningsSchema.safeParse(raw)
-  if (!parsed.success)
-    throw new BridgeError("PROTOCOL_MISMATCH", "Action response carried malformed warnings")
-  return parsed.data
+  if (parsed.success) return parsed.data
+  return [
+    {
+      code: "PROTOCOL_MISMATCH",
+      message: "The action succeeded, but the mod returned malformed warnings.",
+    },
+  ]
 }
 
 // Best-effort state polling: a read failure ends successor discovery without
