@@ -50,6 +50,8 @@ Every tool handler answers with one `structuredContent` envelope: `{ "ok": true,
 
 `warnings` reports conditions the caller must know about without changing the outcome; each entry is `{ "code": "...", "message": "...", "details": { ... } }`, and the text content leads with the same messages. When the mod reports a different release or omits its version during the bridge handshake, every tool result and live resource read through that connection carries a `VERSION_MISMATCH` warning, except `disconnect`, which releases the connection asking the agent to have its human partner update the mod and this package to the same release. Live resources lead their Markdown with it; a failed live read carries it in the error message and in `data.warnings`. Results that never open a connection, such as wiki search, postgame tools, and failures before an instance is resolved (`INSTANCE_SELECTION_REQUIRED`, `GAME_NOT_RUNNING`), carry no version warning. The warning is also written to stderr each time a connection to the mod is established.
 
+When an overlay or tutorial pauses an applied action, `GAME_PAUSED` means a human must dismiss it before play continues. The same warning explains a missing `next` when successor discovery detects a pause. For `SUCCESSOR_UNAVAILABLE`, `details.reason` distinguishes a failed state read (`READ_FAILED`, with `error_code` when available) from a wait that expired (`TIMEOUT`). Neither means the action failed.
+
 ## Wiki resources
 
 Missing wiki articles return `-32602` with the requested URI; HTTP and network failures remain internal errors.

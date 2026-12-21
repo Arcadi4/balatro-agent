@@ -1,16 +1,25 @@
 import type { CallToolResult } from "@modelcontextprotocol/server"
+import { z } from "zod"
 
-import type { BridgeClient } from "../bridge/socket-client.js"
+import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
 import { sessionWarnings } from "../bridge/version.js"
 import { autoContextEnabled } from "../flags.js"
+import {
+  GAME_PAUSED_WARNING,
+  SUCCESSOR_UNAVAILABLE_WARNING,
+  pauseLabel,
+  pauseReasonOf,
+} from "../pause.js"
 import { renderSuccessor } from "../resources/live.js"
 import {
   asRecord,
   asText,
   toolResult,
+  toolWarningSchema,
   withBridgeErrors,
   type CommandResultOptions,
   type SuccessorSection,
+  type ToolWarning,
 } from "../response.js"
 
 export interface SuccessorOptions extends CommandResultOptions {
@@ -105,13 +114,27 @@ const SUCCESSOR_RULES: Record<string, SuccessorRule> = {
   cash_out: FOLLOW_OBSERVED,
 }
 
-interface SettledState {
-  payload?: Record<string, unknown>
-  surface?: Section
+type SettledState =
+  | { payload: Record<string, unknown>; surface: Section }
+  | { warning: ToolWarning }
+
+const modWarningsSchema = z.array(toolWarningSchema)
+
+function parseModWarnings(raw: unknown): ToolWarning[] {
+  if (raw === undefined) return []
+  const parsed = modWarningsSchema.safeParse(raw)
+  if (parsed.success) return parsed.data
+  return [
+    {
+      code: "PROTOCOL_MISMATCH",
+      message: "The action succeeded, but the mod returned malformed warnings.",
+    },
+  ]
 }
 
 // Best-effort state polling: a read failure ends successor discovery without
-// failing the command that already succeeded.
+// failing the command that already succeeded. A paused game cannot expose a
+// decision surface, so return as soon as the pause is observed.
 async function settleState(
   bridge: BridgeClient,
   timeoutMs: number,
@@ -123,12 +146,41 @@ async function settleState(
     let payload: Record<string, unknown>
     try {
       payload = await bridge.getState(STATE_TIMEOUT_MS, instanceId)
-    } catch {
-      return {}
+    } catch (error) {
+      return {
+        warning: {
+          code: SUCCESSOR_UNAVAILABLE_WARNING,
+          message:
+            "The action succeeded, but reading the next game state failed. Read balatro://turn before continuing.",
+          details: {
+            reason: "READ_FAILED",
+            ...(error instanceof BridgeError ? { error_code: error.code } : {}),
+          },
+        },
+      }
     }
     const surface = surfaceOf(payload)
     if (surface !== undefined) return { payload, surface }
-    if (Date.now() >= deadline) return {}
+    const pauseReason = pauseReasonOf(payload)
+    if (pauseReason !== undefined) {
+      return {
+        warning: {
+          code: GAME_PAUSED_WARNING,
+          message: `The game is paused by ${pauseLabel(pauseReason)} (${pauseReason}), so no next decision surface arrived; a human must dismiss it before play continues.`,
+          details: { pause_reason: pauseReason },
+        },
+      }
+    }
+    if (Date.now() >= deadline) {
+      return {
+        warning: {
+          code: SUCCESSOR_UNAVAILABLE_WARNING,
+          message:
+            "The action succeeded, but no next decision surface arrived before the settle timeout; read the state again before continuing.",
+          details: { reason: "TIMEOUT" },
+        },
+      }
+    }
     await Bun.sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())))
   }
 }
@@ -177,7 +229,9 @@ export async function commandWithSuccessor(
           before = undefined
         }
       }
-      const data = asRecord(await bridge.command(kind, args, instanceId)) ?? {}
+      const response = await bridge.command(kind, args, instanceId)
+      const data = asRecord(response.data) ?? {}
+      warnings.push(...parseModWarnings(response.warnings))
       if (rule === undefined) return { data }
       const outcome = await settleState(
         bridge,
@@ -185,7 +239,11 @@ export async function commandWithSuccessor(
         options.pollMs ?? SETTLE_POLL_MS,
         instanceId,
       )
-      if (outcome.payload === undefined || outcome.surface === undefined) return { data }
+      if ("warning" in outcome) {
+        if (!warnings.some((warning) => warning.code === outcome.warning.code))
+          warnings.push(outcome.warning)
+        return { data }
+      }
       const section = rule.section === undefined ? outcome.surface : rule.section(outcome.surface)
       if (section === undefined) return { data }
       if (

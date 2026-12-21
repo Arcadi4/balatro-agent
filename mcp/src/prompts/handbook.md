@@ -14,11 +14,11 @@ Calling `connect` first is optional. Actions and resource reads open the socket 
 
 ## Read After Every Action
 
-A mutating action reports only what it changed. When the response also carries a `## Next: <uri>` section, that section holds the freshest snapshot of the surface you now need and you can work from it instead of reading again. The server started with `--no-auto-context` never attaches one.
+A mutating action reports only what it changed. When the response also carries a `## Next: <uri>` section, that section holds the freshest snapshot of the surface you now need and you can work from it instead of reading again. The server started with `--no-auto-context` never attaches one. A `GAME_PAUSED` warning means the action was applied but the game is paused by an overlay or tutorial; stop and ask your human partner to dismiss it before acting again.
 
 Re-read `balatro://turn` when:
 
-- the result carries no `## Next` section, either because no new decision surface was reached, because the state returned to a surface you already hold, or because the feed is off;
+- the result carries no `## Next` section. Check `warnings` first. For `GAME_PAUSED`, wait for a human to dismiss the overlay or tutorial. For `SUCCESSOR_UNAVAILABLE`, the state read failed or timed out. Do not repeat the action. A missing section without a warning can mean the surface did not change or the feed is off;
 - the action only changed your own selection, such as `balatro_select_hand_cards` or `balatro_skip_booster`.
 
 ## Verify Rules, Not Memory

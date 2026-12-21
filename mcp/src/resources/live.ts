@@ -5,6 +5,7 @@ import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server"
 import type { BridgeInstance } from "../bridge/registry.js"
 import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
 import { sessionWarnings } from "../bridge/version.js"
+import { pauseLabel, pauseReasonOf } from "../pause.js"
 import { asRecord, asText, withWarningsMarkdown, type ToolWarning } from "../response.js"
 import type { ResourceDefinition } from "./catalog.js"
 
@@ -501,6 +502,12 @@ function turnToMarkdown(payload: Record<string, unknown>, _uri: string): string 
   if (payload.phase !== undefined) lines.push(`**Phase:** ${asText(payload.phase)}  `)
   if (payload.ante !== undefined) lines.push(`**Ante:** ${asText(payload.ante)}  `)
   if (payload.money !== undefined) lines.push(`**Money:** $${asText(payload.money)}  `)
+  const pauseReason = pauseReasonOf(payload)
+  if (pauseReason !== undefined) {
+    lines.push(
+      `**Paused:** ${pauseLabel(pauseReason)} (\`${pauseReason}\`); a human must dismiss it before play continues.  `,
+    )
+  }
   lines.push("")
 
   const round = asRecord(payload.round)
@@ -815,7 +822,7 @@ const LIVE_RESOURCES: LiveResourceDefinition[] = [
     name: "turn",
     title: "Turn",
     description:
-      "Live turn snapshot: phase, ante, money, round progress, legal actions, hand with selected cards, jokers, and consumables.",
+      "Live turn snapshot: phase, pause state, ante, money, round progress, legal actions, hand with selected cards, jokers, and consumables.",
     render: turnToMarkdown,
   },
   {
