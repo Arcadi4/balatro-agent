@@ -114,11 +114,9 @@ const SUCCESSOR_RULES: Record<string, SuccessorRule> = {
   cash_out: FOLLOW_OBSERVED,
 }
 
-interface SettledState {
-  payload?: Record<string, unknown>
-  surface?: Section
-  pauseReason?: string
-}
+type SettledState =
+  | { payload: Record<string, unknown>; surface: Section }
+  | { warning: ToolWarning }
 
 const modWarningsSchema = z.array(toolWarningSchema)
 
@@ -140,20 +138,45 @@ async function settleState(
   instanceId: string,
 ): Promise<SettledState> {
   const deadline = Date.now() + timeoutMs
-  let last: Record<string, unknown> | undefined
   for (;;) {
     let payload: Record<string, unknown>
     try {
       payload = await bridge.getState(STATE_TIMEOUT_MS, instanceId)
-    } catch {
-      return last === undefined ? {} : { payload: last }
+    } catch (error) {
+      return {
+        warning: {
+          code: SUCCESSOR_UNAVAILABLE_WARNING,
+          message:
+            "The action succeeded, but reading the next game state failed. Read balatro://turn before continuing.",
+          details: {
+            reason: "READ_FAILED",
+            ...(error instanceof BridgeError ? { error_code: error.code } : {}),
+          },
+        },
+      }
     }
-    last = payload
     const surface = surfaceOf(payload)
     if (surface !== undefined) return { payload, surface }
     const pauseReason = pauseReasonOf(payload)
-    if (pauseReason !== undefined) return { payload, pauseReason }
-    if (Date.now() >= deadline) return { payload }
+    if (pauseReason !== undefined) {
+      return {
+        warning: {
+          code: GAME_PAUSED_WARNING,
+          message: `The game is paused by ${pauseLabel(pauseReason)} (${pauseReason}), so no next decision surface arrived; a human must dismiss it before play continues.`,
+          details: { pause_reason: pauseReason },
+        },
+      }
+    }
+    if (Date.now() >= deadline) {
+      return {
+        warning: {
+          code: SUCCESSOR_UNAVAILABLE_WARNING,
+          message:
+            "The action succeeded, but no next decision surface arrived before the settle timeout; read the state again before continuing.",
+          details: { reason: "TIMEOUT" },
+        },
+      }
+    }
     await Bun.sleep(Math.min(pollMs, Math.max(0, deadline - Date.now())))
   }
 }
@@ -212,22 +235,9 @@ export async function commandWithSuccessor(
         options.pollMs ?? SETTLE_POLL_MS,
         instanceId,
       )
-      if (outcome.payload === undefined || outcome.surface === undefined) {
-        if (outcome.pauseReason !== undefined) {
-          if (!warnings.some((warning) => warning.code === GAME_PAUSED_WARNING)) {
-            warnings.push({
-              code: GAME_PAUSED_WARNING,
-              message: `The game is paused by ${pauseLabel(outcome.pauseReason)} (${outcome.pauseReason}), so no next decision surface arrived; a human must dismiss it before play continues.`,
-              details: { pause_reason: outcome.pauseReason },
-            })
-          }
-        } else if (!warnings.some((warning) => warning.code === SUCCESSOR_UNAVAILABLE_WARNING)) {
-          warnings.push({
-            code: SUCCESSOR_UNAVAILABLE_WARNING,
-            message:
-              "The action succeeded, but no next decision surface arrived before the settle timeout; read the state again before continuing.",
-          })
-        }
+      if ("warning" in outcome) {
+        if (!warnings.some((warning) => warning.code === outcome.warning.code))
+          warnings.push(outcome.warning)
         return { data }
       }
       const section = rule.section === undefined ? outcome.surface : rule.section(outcome.surface)
