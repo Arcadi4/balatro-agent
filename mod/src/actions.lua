@@ -931,6 +931,17 @@ local function cash_out_settle(stage)
           stage = CASH_OUT_STAGE.FAILED
           return err("WRONG_PHASE", "Game state is not available")
         end
+        local pause_reason = game_controls.pause_reason()
+        if pause_reason then
+          if stage == CASH_OUT_STAGE.AWAITING_SHOP then
+            stage = CASH_OUT_STAGE.COMPLETED
+            return ok({ cashed_out = true })
+          end
+          -- The button was never pressed, so this action must not report success.
+          stage = CASH_OUT_STAGE.FAILED
+          return err("CANNOT_USE_NOW", "Cash-out was not pressed because the game is paused ("
+            .. tostring(pause_reason) .. "); a human must dismiss it and retry")
+        end
         -- Cash-out settles on the state transition itself; leave_shop
         -- independently refuses until the shop is ready, so neither waits
         -- on the other.
@@ -949,17 +960,6 @@ local function cash_out_settle(stage)
             release_cash_out_ui(button)
             stage = CASH_OUT_STAGE.AWAITING_SHOP
           end
-        end
-        local pause_reason = game_controls.pause_reason()
-        if pause_reason then
-          if stage == CASH_OUT_STAGE.AWAITING_SHOP then
-            stage = CASH_OUT_STAGE.COMPLETED
-            return ok({ cashed_out = true })
-          end
-          -- The button was never pressed, so this action must not report success.
-          stage = CASH_OUT_STAGE.FAILED
-          return err("CANNOT_USE_NOW", "Cash-out was not pressed because the game is paused ("
-            .. tostring(pause_reason) .. "); a human must dismiss it and retry")
         end
         return nil
       end,
