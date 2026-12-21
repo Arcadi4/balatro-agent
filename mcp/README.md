@@ -18,6 +18,20 @@ By default every mutating action is followed by a settled-state read, and the re
 npx -y balatro-mcp --no-auto-context
 ```
 
+## Local Streamable HTTP
+
+The default transport is stdio. For a client that takes a URL, start one foreground server on the game computer:
+
+```sh
+npx -y balatro-mcp --transport http
+```
+
+Use `http://127.0.0.1:52745/mcp`. The server prints its URL on startup, discovers games as they start and stop, and exits on Ctrl+C. Set `--port 52746` to use a different port. No mod setting or game restart is required.
+
+HTTP listens on IPv4 loopback only, without authentication. Local programs and pages from `https://chatgpt.com` can use all tools and read saved analyses. Use `--allow-origin https://example.com:8443` once per additional trusted browser origin. The scheme, hostname and port must match. Browser permission does not give remote cloud connectors access to localhost. Do not expose this endpoint through a public tunnel or proxy.
+
+On either transport, `--resource-tools` adds `balatro_read_resource` for clients without native resource support. Pass `{"uris":["balatro://instances"]}` to discover games. A batch such as `{"uris":["balatro://instances/0/turn","balatro://instances/0/hand"]}` uses one snapshot per game and returns `data.results` in input order. An unreadable URI fails the batch.
+
 ## CLI
 
 The package also installs `balatro`, a command-line client for the same server. It reads every MCP resource and runs the same validated game actions, wiki search, and post-game writes without an MCP client.

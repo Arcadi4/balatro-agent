@@ -72,6 +72,18 @@ The whole command on one line:
 npx -y balatro-mcp
 ```
 
+### Local HTTP
+
+If your client needs a Streamable HTTP URL, run this in a terminal on the game computer:
+
+```sh
+npx -y balatro-mcp --transport http
+```
+
+Connect to `http://127.0.0.1:52745/mcp`. One server discovers all running games. Leave the terminal open and press Ctrl+C to stop it. Use `--port` to change the port.
+
+Local applications and pages at `https://chatgpt.com` can control the game and read saved analyses while the server runs. Add other trusted sites with `--allow-origin https://example.com`, once per origin. The client must be able to reach your computer's loopback interface. A cloud connector cannot reach it just because its website is allowed.
+
 ### Code-mode clients
 
 By default every action result ends with a `## Next: <uri>` snapshot of the surface
@@ -110,4 +122,4 @@ itself.
 - Provides a play handbook and reference data, plus live lookup of cards, blinds, and mechanics from the Balatro Wiki
 
 > [!IMPORTANT]
-> Live game state and the wiki are exposed as [MCP resources](https://modelcontextprotocol.io/specification/2026-07-28/server/resources). If your agent client does not support resources properly, the agent may be unable to read the current game state or wiki pages.
+> If your client cannot read [MCP resources](https://modelcontextprotocol.io/specification/2026-07-28/server/resources), add `--resource-tools` to either launch command. The agent can then read game state, wiki pages, and other resources with `balatro_read_resource`.

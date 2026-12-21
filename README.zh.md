@@ -72,6 +72,18 @@
 npx -y balatro-mcp
 ```
 
+### 本地 HTTP
+
+如果客户端需要 Streamable HTTP 地址，请在运行游戏的电脑上打开终端，执行：
+
+```sh
+npx -y balatro-mcp --transport http
+```
+
+连接到 `http://127.0.0.1:52745/mcp`。只需启动一个服务器，就能发现所有正在运行的游戏实例。保持终端开启，按 Ctrl+C 停止服务。用 `--port` 修改端口。
+
+服务运行期间，本机应用和 `https://chatgpt.com` 上的网页可以控制游戏并读取已保存的复盘。用 `--allow-origin https://example.com` 添加其他可信来源，每个来源单独指定一次。客户端必须能访问本机回环地址。即使允许了某个网站，它的云端连接器也无法直接访问该地址。
+
 ### Code mode 客户端
 
 默认情况下，每个操作结果末尾都会附带 `## Next: <uri>` 快照，指明接下来要看的界面，从而替每轮只能调用一次工具的对话式智能体省下一次读取。Code mode 客户端（OpenCode 的 MCP code mode、Codex 等）可以在同一个程序里连续调用工具并读取资源，需要时直接读取 `balatro://turn` 即可。启动时加上 `--no-auto-context` 可跳过这次附带读取：操作结果只报告改动内容，状态由代码自行读取。
@@ -104,4 +116,4 @@ npx -y balatro-mcp
 - 内置 Balatro 手册和参考数据，并可实时查询 Balatro Wiki 上的卡牌、盲注和机制说明
 
 > [!IMPORTANT]
-> 实时游戏状态和 Wiki 都通过 [MCP 资源](https://modelcontextprotocol.io/specification/2026-07-28/server/resources) 提供。如果客户端没有完整支持资源功能，Agent 可能无法读取当前游戏状态或 Wiki 内容。
+> 如果客户端无法读取 [MCP 资源](https://modelcontextprotocol.io/specification/2026-07-28/server/resources)，在任一启动命令后加上 `--resource-tools`，智能体就能通过 `balatro_read_resource` 工具读取游戏状态、Wiki 页面等资源。
