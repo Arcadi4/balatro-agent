@@ -1,4 +1,5 @@
-import { stat } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { readFile, stat } from "node:fs/promises";
 
 import {
   balatroApp,
@@ -32,6 +33,13 @@ console.log("Balatro mod development environment");
 console.log(`BALATRO_DIR: ${balatroDir}`);
 console.log(`BALATRO_APP: ${balatroApp}`);
 console.log(`BALATRO_SAVE: ${balatroSave}\n`);
+
+const { packageManager } = JSON.parse(await readFile(repoPath("package.json"), "utf8"));
+const bunVersion =
+  process.versions.bun ?? execFileSync("bun", ["--version"], { encoding: "utf8" }).trim();
+if (`bun@${bunVersion}` !== packageManager) {
+  console.warn(`warning: using bun@${bunVersion}; this workspace pins ${packageManager}`);
+}
 
 const checks: Array<Promise<boolean>> = [
   check("dir", balatroApp),
