@@ -8,7 +8,7 @@ import { z } from "zod"
 
 import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
 import { POSTGAME_URI_SCHEME } from "../postgame.js"
-import { toolError, toolResult } from "../response.js"
+import { toolError, toolOutputSchema, toolResult } from "../response.js"
 import READ_RESOURCE_DESCRIPTION from "../tools/descriptions/read-resource.txt" with { type: "text" }
 import { readResource } from "./catalog.js"
 import { type CachedLiveState, readLiveResourceUri } from "./live.js"
@@ -165,7 +165,7 @@ export function registerResourceReadTool(server: McpServer, bridge: BridgeClient
       title: "Read Balatro Resource",
       description: READ_RESOURCE_DESCRIPTION,
       inputSchema: readResourceInputSchema,
-      outputSchema: readResourceOutputSchema,
+      outputSchema: toolOutputSchema(readResourceOutputSchema),
       annotations: RESOURCE_TOOL_ANNOTATIONS,
     },
     ({ uris }) => executeReadResource(bridge, uris),

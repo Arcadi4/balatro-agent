@@ -3,6 +3,7 @@ import { expect, test } from "bun:test"
 import type { McpServer } from "@modelcontextprotocol/server"
 
 import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
+import { asRecord } from "../response.js"
 import {
   executeReadResource,
   registerResourceReadTool,
@@ -53,7 +54,7 @@ test("reads a single live resource URI", async () => {
   const result = await executeReadResource(bridge, ["balatro://turn"])
 
   expect(result.isError).toBeUndefined()
-  const structured = result.structuredContent as {
+  const structured = asRecord(result.structuredContent)?.data as {
     results: Array<{ uri: string; markdown: string }>
   }
   expect(structured.results).toHaveLength(1)
@@ -68,7 +69,7 @@ test("reads multiple resource URIs in one call and combines outputs", async () =
   const result = await executeReadResource(bridge, ["balatro://turn", "balatro://decks"])
 
   expect(result.isError).toBeUndefined()
-  const structured = result.structuredContent as {
+  const structured = asRecord(result.structuredContent)?.data as {
     results: Array<{ uri: string; markdown: string }>
   }
   expect(structured.results).toHaveLength(2)
@@ -91,7 +92,7 @@ test("reads card modifiers subresources", async () => {
   ])
 
   expect(result.isError).toBeUndefined()
-  const structured = result.structuredContent as {
+  const structured = asRecord(result.structuredContent)?.data as {
     results: Array<{ uri: string; markdown: string }>
   }
   expect(structured.results).toHaveLength(2)
@@ -105,7 +106,7 @@ test("reads postgame listing resource", async () => {
   const result = await executeReadResource(bridge, ["postgame://"])
 
   expect(result.isError).toBeUndefined()
-  const structured = result.structuredContent as {
+  const structured = asRecord(result.structuredContent)?.data as {
     results: Array<{ uri: string; markdown: string }>
   }
   expect(structured.results).toHaveLength(1)
@@ -192,7 +193,7 @@ test("does not reuse one instance's cached state for another instance", async ()
     "balatro://instances/beta/turn",
   ])
 
-  const structured = result.structuredContent as {
+  const structured = asRecord(result.structuredContent)?.data as {
     results: Array<{ uri: string; markdown: string }>
   }
   expect(structured.results[0]?.markdown).toContain("**Ante:** 1")
