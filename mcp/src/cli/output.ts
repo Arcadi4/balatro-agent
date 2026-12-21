@@ -5,15 +5,16 @@ import {
 } from "@modelcontextprotocol/server"
 import type { CallToolResult, ReadResourceResult } from "@modelcontextprotocol/server"
 import { CommanderError } from "commander"
-import { ZodError } from "zod"
+import { ZodError, z } from "zod"
 
 import { BridgeError } from "../bridge/socket-client.js"
-import { asRecord, toolErrorSchema } from "../response.js"
+import { asRecord, toolErrorSchema, toolWarningSchema, type ToolWarning } from "../response.js"
 
 interface CliError {
   error_code: string
   message: string
   details?: Record<string, unknown>
+  warnings?: ToolWarning[]
 }
 
 const INTERNAL_ERROR = "INTERNAL_ERROR"
@@ -35,22 +36,13 @@ function writeJson(value: unknown): void {
   writeLine(process.stdout, JSON.stringify(value))
 }
 
-// Actions already answer {ok, data?, next?}; connect/disconnect carry ok plus
-// flat fields, so both are preserved exactly. Results that carry no envelope of
-// their own (wiki results, the postgame reference) are wrapped in data.
-// A missing structured payload is an ill-formed result, never a success.
-function successEnvelope(structured: Record<string, unknown> | undefined): Record<string, unknown> {
-  if (structured === undefined) {
-    throw new Error("Tool call returned no structured content")
-  }
-  if (structured.ok === true) return structured
-  return { ok: true, data: structured }
-}
-
 function toolResultError(result: CallToolResult): CliError | undefined {
   if (result.isError !== true) return undefined
   const parsed = toolErrorSchema.safeParse(result.structuredContent)
-  if (parsed.success) return parsed.data
+  if (parsed.success) {
+    const { ok: _ok, ...error } = parsed.data
+    return error
+  }
   const message = result.content
     .flatMap((part) => (part.type === "text" ? [part.text] : []))
     .join("\n")
@@ -90,14 +82,21 @@ function printError(error: CliError, json: boolean): void {
   const details = cleanDetails(error.error_code, error.details)
   if (json) {
     writeJson({
+      ok: false,
       error_code: error.error_code,
       message: error.message,
       ...(details === undefined ? {} : { details }),
+      ...(error.warnings === undefined ? {} : { warnings: error.warnings }),
     })
     return
   }
   writeLine(process.stderr, `Error [${error.error_code}]: ${error.message}`)
   if (details !== undefined) writeLine(process.stderr, JSON.stringify(details))
+  // Live resource errors already embed their warnings in the message.
+  for (const warning of error.warnings ?? []) {
+    if (!error.message.includes(warning.message))
+      writeLine(process.stderr, `Warning [${warning.code}]: ${warning.message}`)
+  }
 }
 
 function zodMessage(error: ZodError): string {
@@ -131,37 +130,21 @@ function errorFromUnknown(error: unknown): { error: CliError; exitCode: number }
     }
   }
   if (error instanceof ProtocolError) {
-    const details = asRecord(error.data)
-    const rawCode = details?.error_code
-    const specific = typeof rawCode === "string" ? rawCode : undefined
+    const { warnings: rawWarnings, ...data } = asRecord(error.data) ?? {}
+    const parsedWarnings = z.array(toolWarningSchema).safeParse(rawWarnings)
+    const base = {
+      message: error.message,
+      ...(Object.keys(data).length === 0 ? {} : { details: data }),
+      ...(parsedWarnings.success ? { warnings: parsedWarnings.data } : {}),
+    }
+    const specific = typeof data.error_code === "string" ? data.error_code : undefined
     if (specific !== undefined) {
-      return {
-        error: {
-          error_code: specific,
-          message: error.message,
-          ...(details === undefined ? {} : { details }),
-        },
-        exitCode: bridgeExitCode(specific),
-      }
+      return { error: { error_code: specific, ...base }, exitCode: bridgeExitCode(specific) }
     }
     if (error.code === ProtocolErrorCode.InvalidParams) {
-      return {
-        error: {
-          error_code: INVALID_RESOURCE_URI,
-          message: error.message,
-          ...(details === undefined ? {} : { details }),
-        },
-        exitCode: 2,
-      }
+      return { error: { error_code: INVALID_RESOURCE_URI, ...base }, exitCode: 2 }
     }
-    return {
-      error: {
-        error_code: INTERNAL_ERROR,
-        message: error.message,
-        ...(details === undefined ? {} : { details }),
-      },
-      exitCode: 1,
-    }
+    return { error: { error_code: INTERNAL_ERROR, ...base }, exitCode: 1 }
   }
   if (error instanceof BridgeError) {
     return {
@@ -191,10 +174,10 @@ function errorFromUnknown(error: unknown): { error: CliError; exitCode: number }
 /**
  * Prints one tool result and returns the CLI exit code for it.
  *
- * JSON keeps an existing ok envelope (actions, connect, disconnect) unchanged
- * and wraps un-enveloped structured content as {ok:true, data}. Errors always
- * become {error_code, message, details?} on stdout; human text stays on stderr.
- * A result with no payload for the requested mode is INTERNAL_ERROR with exit 1.
+ * JSON prints the tool's {ok, data, next?, warnings?} envelope unchanged. Errors
+ * always become {ok:false, error_code, message, details?, warnings?} on stdout;
+ * human text stays on stderr. A result with no payload for the requested mode is
+ * INTERNAL_ERROR with exit 1.
  */
 export function printToolResult(result: CallToolResult, json: boolean): number {
   const error = toolResultError(result)
@@ -211,7 +194,7 @@ export function printToolResult(result: CallToolResult, json: boolean): number {
       )
       return 1
     }
-    writeJson(successEnvelope(structured))
+    writeJson(structured)
     return 0
   }
   const text = result.content

@@ -44,17 +44,15 @@ With one live game, omit `instance_index` on tools and read unscoped resources s
 
 Actions and live reads open IPC connections on demand. `connect` is optional and selects no default. Each request keeps its resolved game through the command and its successor reads, even if discovery changes while it runs.
 
-## Tool errors
+## Tool results
 
-Error results set `isError` and carry `{ "error_code": "...", "message": "...", "details": { ... } }` in `structuredContent`; `details` is optional.
+Every tool handler answers with one `structuredContent` envelope: `{ "ok": true, "data": { ... }, "next": { ... }, "warnings": [ ... ] }` on success, or `{ "ok": false, "error_code": "...", "message": "...", "details": { ... }, "warnings": [ ... ] }` with `isError` set on failure. `next` appears only on action results that carry a successor snapshot; `details` and `warnings` are optional. Arguments that fail the input schema never reach a handler: the MCP SDK rejects them with an `isError` text result and no `structuredContent`.
+
+`warnings` reports conditions the caller must know about without changing the outcome; each entry is `{ "code": "...", "message": "...", "details": { ... } }`, and the text content leads with the same messages. When the mod reports a different release or omits its version during the bridge handshake, every tool result and live resource read through that connection carries a `VERSION_MISMATCH` warning, except `disconnect`, which releases the connection asking the agent to have its human partner update the mod and this package to the same release. Live resources lead their Markdown with it; a failed live read carries it in the error message and in `data.warnings`. Results that never open a connection, such as wiki search, postgame tools, and failures before an instance is resolved (`INSTANCE_SELECTION_REQUIRED`, `GAME_NOT_RUNNING`), carry no version warning. The warning is also written to stderr each time a connection to the mod is established.
 
 ## Wiki resources
 
 Missing wiki articles return `-32602` with the requested URI; HTTP and network failures remain internal errors.
-
-## Protocol compatibility
-
-The stdio server returns `-32022` for unsupported protocol versions. Legacy clients can still initialize with the 2025-era handshake.
 
 ## Development
 

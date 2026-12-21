@@ -144,7 +144,7 @@ function Commands.init(modules)
   decision_surface = modules.state.decision_surface
   jsonrpc.configure({
     action = handle_request,
-    state = modules.state.get_state_envelope,
+    state = modules.state.snapshot,
     send = socket.send_response,
   })
   local started = socket.init(jsonrpc.dispatch, modules.socket_codec, clear_pending_responses, modules.instance)

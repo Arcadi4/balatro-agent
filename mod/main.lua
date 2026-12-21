@@ -25,7 +25,7 @@ local state = load_module('state')
 local game_controls = load_module('game_controls')
 local instance = load_module('instance')
 game_controls.configure(card_ids, state.decision_surface)
-actions.configure(card_ids, round_eval, state.connect_info, game_events, game_controls)
+actions.configure(card_ids, round_eval, game_events, game_controls, mod.version)
 state.configure(card_ids, game_controls, round_eval)
 local bridge_active = bridge_commands.init({
   actions = actions,

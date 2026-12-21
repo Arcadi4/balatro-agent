@@ -4,7 +4,6 @@ local game_controls
 local round_eval
 
 
-local seq = 0
 local PHASE_NAMES = {
   'SELECTING_HAND',
   'HAND_PLAYED',
@@ -1159,17 +1158,8 @@ local function snapshot()
   return payload
 end
 
-function State.get_state_envelope()
-  seq = seq + 1
-  return {
-    seq = seq,
-    payload = snapshot(),
-  }
-end
+State.snapshot = snapshot
 
-function State.connect_info()
-  return { phase = get_phase_name() }
-end
 function State.configure(ids, controls, eval)
   card_ids = ids
   game_controls = controls

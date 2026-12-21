@@ -1,7 +1,7 @@
 import type { CallToolResult, McpServer, ToolAnnotations } from "@modelcontextprotocol/server"
 import { z } from "zod"
 
-import { toolError, toolErrorSchema, toolResult } from "../response.js"
+import { toolError, toolOutputSchema, toolResult } from "../response.js"
 import { searchWiki, type WikiSearchHit } from "../wiki.js"
 import WIKI_SEARCH_DESCRIPTION from "./descriptions/wiki-search.txt" with { type: "text" }
 
@@ -17,7 +17,7 @@ export const wikiSearchInputSchema = z
       .describe("Maximum number of results. Default 10."),
   })
   .strict()
-const wikiSearchOutputSchema = z.union([
+const wikiSearchOutputSchema = toolOutputSchema(
   z
     .object({
       results: z.array(
@@ -29,8 +29,7 @@ const wikiSearchOutputSchema = z.union([
       ),
     })
     .strict(),
-  toolErrorSchema,
-])
+)
 
 const WIKI_ANNOTATIONS = {
   readOnlyHint: true,
