@@ -1,117 +1,79 @@
-import { expect, test } from "bun:test"
-import { createServer } from "node:http"
+import { afterAll, expect, test } from "bun:test"
 
 import { McpServer } from "@modelcontextprotocol/server"
 
-import type { BridgeClient } from "./bridge/socket-client.js"
-import { createHttpHandler, startHttpServer } from "./http.js"
+import { startHttpServer } from "./http.js"
 
-function handler(): (request: Request) => Promise<Response> {
-  const http = createHttpHandler(
-    () => new McpServer({ name: "test", version: "1.0.0" }),
-    {} as BridgeClient,
-    () => undefined,
-  )
-  return http.fetch
-}
+const factory = () => new McpServer({ name: "test", version: "1.0.0" })
+const allowOrigin = ["https://chatgpt.com", "http://localhost:8000"]
+const http = startHttpServer(factory, { port: 0, allowOrigin }, () => {})
+afterAll(() => http.close())
 
 test("rejects non-loopback hosts before dispatch", async () => {
-  const response = await handler()(
-    new Request("http://127.0.0.1:52745/mcp", {
-      headers: { Host: "attacker.example" },
-    }),
-  )
-
+  const response = await fetch(http.url, { headers: { Host: "attacker.example" } })
   expect(response.status).toBe(403)
 })
 
-test("allows browser-originated requests", async () => {
-  const response = await handler()(
-    new Request("http://127.0.0.1:52745/mcp", {
+test("returns SDK errors only to allowed browser origins", async () => {
+  for (const origin of [
+    ...allowOrigin,
+    "null",
+    "https://chatgpt.com:444",
+    "http://chatgpt.com",
+    "https://attacker.example",
+  ]) {
+    const response = await fetch(http.url, {
       method: "POST",
       headers: {
-        Host: "127.0.0.1:52745",
-        Origin: "https://chatgpt.com",
+        Origin: origin,
         Accept: "application/json, text/event-stream",
         "Content-Type": "application/json",
       },
       body: "not json",
-    }),
-  )
-
-  expect(response.status).toBe(400)
-  expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*")
+    })
+    const allowed = allowOrigin.includes(origin)
+    expect(response.status).toBe(allowed ? 400 : 403)
+    expect(response.headers.get("Access-Control-Allow-Origin")).toBe(allowed ? origin : null)
+  }
 })
 
-test("accepts browser private-network preflights", async () => {
-  const response = await handler()(
-    new Request("http://127.0.0.1:52745/mcp", {
-      method: "OPTIONS",
-      headers: {
-        Host: "127.0.0.1:52745",
-        Origin: "https://chatgpt.com",
-        "Access-Control-Request-Private-Network": "true",
-      },
-    }),
-  )
-
+test("accepts browser private-network preflights for a trusted origin", async () => {
+  const response = await fetch(http.url, {
+    method: "OPTIONS",
+    headers: { Origin: "https://chatgpt.com", "Access-Control-Request-Private-Network": "true" },
+  })
   expect(response.status).toBe(204)
-  expect(response.headers.get("Access-Control-Allow-Origin")).toBe("*")
+  expect(response.headers.get("Access-Control-Allow-Origin")).toBe("https://chatgpt.com")
   expect(response.headers.get("Access-Control-Allow-Private-Network")).toBe("true")
 })
 
-test("rejects browser preflights with a non-loopback host", async () => {
-  const response = await handler()(
-    new Request("http://127.0.0.1:52745/mcp", {
-      method: "OPTIONS",
-      headers: { Host: "attacker.example", Origin: "https://attacker.example" },
-    }),
-  )
-
-  expect(response.status).toBe(403)
+test("rejects preflights with an untrusted host or origin", async () => {
+  for (const headers of [
+    { Host: "attacker.example", Origin: "https://chatgpt.com" },
+    { Host: http.url.host, Origin: "https://attacker.example" },
+  ]) {
+    const response = await fetch(http.url, { method: "OPTIONS", headers })
+    expect(response.status).toBe(403)
+    expect(response.headers.has("Access-Control-Allow-Origin")).toBe(false)
+  }
 })
 
 test("does not expose routes other than the MCP endpoint", async () => {
-  const response = await handler()(
-    new Request("http://127.0.0.1:52745/", {
-      headers: { Host: "127.0.0.1:52745" },
-    }),
-  )
-
+  const response = await fetch(new URL("/", http.url))
   expect(response.status).toBe(404)
 })
 
-test("does not claim the game bridge when the HTTP port is occupied", async () => {
-  const occupied = createServer()
-  await new Promise<void>((resolve) => occupied.listen(0, "127.0.0.1", resolve))
-  const address = occupied.address()
-  if (address === null || typeof address === "string") throw new Error("Expected TCP address")
-
-  let connected = false
-  let disposed = false
-  const bridge = {
-    connect: async () => {
-      connected = true
-    },
-    dispose: async () => {
-      disposed = true
-    },
-  } as unknown as BridgeClient
-
-  try {
-    await expect(
-      startHttpServer({
-        bridge,
-        createServer: () => new McpServer({ name: "test", version: "1.0.0" }),
-        port: address.port,
-        onerror: () => undefined,
-      }),
-    ).rejects.toThrow()
-    expect(connected).toBe(false)
-    expect(disposed).toBe(true)
-  } finally {
-    await new Promise<void>((resolve, reject) =>
-      occupied.close((error) => (error ? reject(error) : resolve())),
-    )
-  }
+test("fails before creating an MCP server when the port is occupied", () => {
+  let created = false
+  expect(() =>
+    startHttpServer(
+      () => {
+        created = true
+        return factory()
+      },
+      { port: Number(http.url.port), allowOrigin },
+      () => {},
+    ),
+  ).toThrow()
+  expect(created).toBe(false)
 })

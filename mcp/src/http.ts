@@ -1,142 +1,61 @@
-import { rename, writeFile } from "node:fs/promises"
-import { createServer, type Server } from "node:http"
-
-import { toNodeHandler } from "@modelcontextprotocol/node"
 import {
   createMcpHandler,
   hostHeaderValidationResponse,
+  localhostAllowedHostnames,
   type McpServer,
 } from "@modelcontextprotocol/server"
 
-import type { BridgeClient } from "./bridge/socket-client.js"
+import type { ServerOptions } from "./flags.js"
 
-const LOOPBACK_HOST = "127.0.0.1"
-const MCP_PATH = "/mcp"
-const LOOPBACK_HOSTNAMES = ["127.0.0.1", "localhost", "[::1]"]
+const hosts = localhostAllowedHostnames()
 
-export interface HttpServerOptions {
-  createServer: (bridge: BridgeClient) => McpServer
-  bridge: BridgeClient
-  port: number
-  parentPid?: number
-  statusFile?: string
-  onerror: (error: Error) => void
-}
-
-export interface HttpHandler {
-  fetch(request: Request): Promise<Response>
-  close(): Promise<void>
-}
-
-export interface RunningHttpServer {
-  stop(): Promise<void>
-}
-
-export function createHttpHandler(
-  createServer: (bridge: BridgeClient) => McpServer,
-  bridge: BridgeClient,
+export function startHttpServer(
+  factory: () => McpServer,
+  { port, allowOrigin }: Pick<ServerOptions, "port" | "allowOrigin">,
   onerror: (error: Error) => void,
-): HttpHandler {
-  const handler = createMcpHandler(() => createServer(bridge), { onerror })
-
-  return {
-    async fetch(request: Request): Promise<Response> {
-      if (new URL(request.url).pathname !== MCP_PATH)
-        return new Response("Not Found", { status: 404 })
-      const rejected = hostHeaderValidationResponse(request, LOOPBACK_HOSTNAMES)
+) {
+  const handler = createMcpHandler(factory, { onerror })
+  const listener = Bun.serve({
+    hostname: "127.0.0.1",
+    development: false,
+    port,
+    // The SDK sends idle subscription heartbeats every 15 seconds.
+    idleTimeout: 60,
+    async fetch(request) {
+      const rejected = hostHeaderValidationResponse(request, hosts)
       if (rejected) return rejected
-      if (request.method === "OPTIONS") {
-        return new Response(null, { status: 204, headers: corsHeaders(request) })
+      if (new URL(request.url).pathname !== "/mcp") return new Response(null, { status: 404 })
+
+      // The SDK's origin helper matches hostnames only. Trust the scheme and port too.
+      const origin = request.headers.get("Origin")
+      if (origin === null) return handler.fetch(request)
+      if (!allowOrigin.includes(origin)) return new Response("Forbidden origin", { status: 403 })
+
+      const preflight = request.method === "OPTIONS"
+      const response = preflight
+        ? new Response(null, { status: 204 })
+        : await handler.fetch(request)
+      const headers = response.headers
+      headers.append("Vary", "Origin")
+      headers.set("Access-Control-Allow-Origin", origin)
+      if (preflight) {
+        headers.set("Access-Control-Allow-Methods", "POST")
+        headers.set(
+          "Access-Control-Allow-Headers",
+          "Accept, Content-Type, MCP-Protocol-Version, MCP-Method, MCP-Name, MCP-Session-Id, Last-Event-ID",
+        )
+        if (request.headers.get("Access-Control-Request-Private-Network") === "true") {
+          headers.set("Access-Control-Allow-Private-Network", "true")
+        }
       }
-      const response = await handler.fetch(request)
-      const headers = new Headers(response.headers)
-      for (const [name, value] of corsHeaders(request)) headers.set(name, value)
-      return new Response(response.body, { status: response.status, headers })
+      return response
     },
-    close: handler.close,
-  }
-}
-
-function corsHeaders(request: Request): Headers {
-  if (!request.headers.has("origin")) return new Headers()
-  const headers = new Headers({
-    "Access-Control-Allow-Headers": "Accept, Content-Type, MCP-Protocol-Version, MCP-Session-Id",
-    "Access-Control-Allow-Methods": "DELETE, GET, OPTIONS, POST",
-    "Access-Control-Allow-Origin": "*",
   })
-  if (request.headers.has("Access-Control-Request-Private-Network")) {
-    headers.set("Access-Control-Allow-Private-Network", "true")
-  }
-  return headers
-}
-
-async function writeStatus(statusFile: string | undefined, value: string): Promise<void> {
-  if (statusFile === undefined) return
-  const temporary = `${statusFile}.tmp`
-  await writeFile(temporary, `${value.replaceAll(/[\r\n]/g, " ")}\n`)
-  await rename(temporary, statusFile)
-}
-
-function listen(server: Server, port: number): Promise<void> {
-  const { promise, reject, resolve } = Promise.withResolvers<void>()
-  server.once("error", reject)
-  server.listen(port, LOOPBACK_HOST, () => {
-    server.off("error", reject)
-    resolve()
-  })
-  return promise
-}
-
-function close(server: Server): Promise<void> {
-  const { promise, reject, resolve } = Promise.withResolvers<void>()
-  server.close((error) => (error ? reject(error) : resolve()))
-  return promise
-}
-
-export async function startHttpServer(options: HttpServerOptions): Promise<RunningHttpServer> {
-  let handler: HttpHandler | undefined
-  let server: Server | undefined
-  try {
-    handler = createHttpHandler(options.createServer, options.bridge, options.onerror)
-    const dispatch = toNodeHandler(handler)
-    server = createServer((request, response) => {
-      void dispatch(request, response).catch(options.onerror)
-    })
-    await listen(server, options.port)
-    await writeStatus(options.statusFile, "ready")
-    const runningHandler = handler
-    const runningServer = server
-
-    const parentPid = options.parentPid
-    const parentMonitor =
-      parentPid === undefined
-        ? undefined
-        : setInterval(() => {
-            try {
-              process.kill(parentPid, 0)
-            } catch {
-              void stop()
-            }
-          }, 1_000)
-    let stopped = false
-
-    async function stop(): Promise<void> {
-      if (stopped) return
-      stopped = true
-      if (parentMonitor !== undefined) clearInterval(parentMonitor)
-      await Promise.all([close(runningServer), runningHandler.close()])
-      await options.bridge.dispose()
-    }
-
-    return { stop }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    await Promise.all([
-      server === undefined ? undefined : close(server),
-      handler?.close(),
-      options.bridge.dispose(),
-    ])
-    await writeStatus(options.statusFile, `error ${message}`)
-    throw error
+  return {
+    url: new URL("/mcp", listener.url),
+    resourcesChanged: () => handler.notify.resourcesChanged(),
+    async close() {
+      await Promise.all([listener.stop(true), handler.close()])
+    },
   }
 }

@@ -6,9 +6,13 @@ import { registerConnectTool } from "./connect.js"
 import { registerEntityTools } from "./entities.js"
 import { registerPostgameTools } from "./postgame.js"
 
-export function registerAllTools(server: McpServer, bridge: BridgeClient): void {
+export function registerAllTools(
+  server: McpServer,
+  bridge: BridgeClient,
+  autoContext: boolean,
+): void {
   registerConnectTool(server, bridge)
-  registerActionTools(server, bridge)
+  registerActionTools(server, bridge, autoContext)
   registerEntityTools(server)
   registerPostgameTools(server)
 }
