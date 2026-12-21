@@ -102,6 +102,7 @@ function parseCommandLine(args: string[]): CommandLineOptions {
   let resourceTools = false
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index]
+    if (argument === "--no-auto-context") continue
     if (argument === "--transport") {
       const value = args[index + 1]
       if (value !== "stdio" && value !== "http")
