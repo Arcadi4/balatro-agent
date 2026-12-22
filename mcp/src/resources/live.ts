@@ -1,13 +1,11 @@
-import { ResourceTemplate } from "@modelcontextprotocol/server"
-import type { McpServer } from "@modelcontextprotocol/server"
-import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/server"
+import { ProtocolError, ProtocolErrorCode, ResourceTemplate } from "@modelcontextprotocol/server"
 
 import type { BridgeInstance } from "../bridge/registry.js"
 import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
 import { sessionWarnings } from "../bridge/version.js"
 import { pauseLabel, pauseReasonOf } from "../pause.js"
 import { asRecord, asText, withWarningsMarkdown, type ToolWarning } from "../response.js"
-import type { ResourceDefinition } from "./catalog.js"
+import type { ResourceBatch, ResourceDefinition } from "./catalog.js"
 
 type LiveRenderer = (payload: Record<string, unknown>, uri: string) => string
 
@@ -27,10 +25,7 @@ function unavailable(uri: string, phase: string, message: string): ProtocolError
   })
 }
 
-function markdownContents(
-  uri: URL,
-  markdown: string,
-): { contents: Array<{ uri: string; mimeType: string; text: string }> } {
+function markdownContents(uri: URL, markdown: string) {
   return { contents: [{ uri: uri.toString(), mimeType: "text/markdown", text: markdown }] }
 }
 
@@ -39,14 +34,24 @@ async function readLiveResource(
   uri: URL,
   instanceIndex: number | undefined,
   render: LiveRenderer,
+  batch?: ResourceBatch,
 ): Promise<{ contents: Array<{ uri: string; mimeType: string; text: string }> }> {
   const uriString = uri.toString()
   let warnings: ToolWarning[] = []
   try {
-    const target = await bridge.resolveInstance(instanceIndex)
-    await bridge.connect(target.instance)
-    warnings = sessionWarnings(bridge, target.instance.instance_id)
-    const payload = await bridge.getState(STATE_TIMEOUT_MS, target.instance.instance_id)
+    const instances = batch && (batch.instances ??= await bridge.listInstances())
+    const { instance } = await bridge.resolveInstance(instanceIndex, instances)
+    const id = instance.instance_id
+    let payload = batch?.states.get(id)
+    if (payload === undefined) {
+      await bridge.connect(instance)
+      warnings = sessionWarnings(bridge, id)
+      if (batch) {
+        for (const warning of warnings) batch.warnings.set(warning.message, warning)
+      }
+      payload = await bridge.getState(STATE_TIMEOUT_MS, id)
+      batch?.states.set(id, payload)
+    }
     const phase = phaseOf(payload)
     if (MENU_PHASES.has(phase)) {
       throw unavailable(
@@ -55,7 +60,8 @@ async function readLiveResource(
         "Balatro is not in a run; start or continue a game to read this resource.",
       )
     }
-    return markdownContents(uri, withWarningsMarkdown(render(payload, uriString), warnings))
+    const markdown = render(payload, uriString)
+    return markdownContents(uri, batch ? markdown : withWarningsMarkdown(markdown, warnings))
   } catch (error) {
     const failure =
       error instanceof BridgeError
@@ -68,7 +74,7 @@ async function readLiveResource(
           )
         : error
     // A failed read through a mismatched session still has to report the mismatch.
-    if (warnings.length === 0 || !(failure instanceof ProtocolError)) throw failure
+    if (batch || warnings.length === 0 || !(failure instanceof ProtocolError)) throw failure
     throw new ProtocolError(failure.code, withWarningsMarkdown(failure.message, warnings), {
       ...asRecord(failure.data),
       warnings,
@@ -957,7 +963,7 @@ export function liveResources(
   })
 
   return [
-    ...LIVE_RESOURCES.map((definition) => ({
+    ...LIVE_RESOURCES.map((definition): ResourceDefinition => ({
       name: `${definition.name}-single`,
       uri: `balatro://${definition.name}`,
       metadata: {
@@ -965,7 +971,8 @@ export function liveResources(
         description: `${definition.description} Requires exactly one live Balatro instance.`,
         mimeType: "text/markdown",
       },
-      read: (uri: URL) => readLiveResource(bridge, uri, undefined, definition.render),
+      read: (uri, _variables, batch) =>
+        readLiveResource(bridge, uri, undefined, definition.render, batch),
     })),
     {
       name: "instances",
@@ -976,22 +983,26 @@ export function liveResources(
           "Live Balatro instances numbered oldest-first from 0, with connected instances marked. Indices are recomputed on discovery.",
         mimeType: "text/markdown",
       },
-      read: async (uri: URL) => {
+      read: async (uri, _variables, batch) => {
         // Listing never dials: only sessions a tool or read already opened
         // report a version, so the connected marks stay meaningful.
-        const instances = await discover()
-        const warnings = new Map(
-          instances
-            .flatMap((instance) => sessionWarnings(bridge, instance.instance_id))
-            .map((warning) => [warning.message, warning]),
-        )
+        const instances = batch ? (batch.instances ??= await discover()) : await discover()
+        const warnings = batch?.warnings ?? new Map<string, ToolWarning>()
+        for (const instance of instances) {
+          for (const warning of sessionWarnings(bridge, instance.instance_id)) {
+            warnings.set(warning.message, warning)
+          }
+        }
         const listing = instancesToMarkdown(
           instances.map((instance, instance_index) => ({
             instance_index,
             connected: bridge.isConnected(instance.instance_id),
           })),
         )
-        return markdownContents(uri, withWarningsMarkdown(listing, [...warnings.values()]))
+        return markdownContents(
+          uri,
+          batch ? listing : withWarningsMarkdown(listing, [...warnings.values()]),
+        )
       },
     },
     {
@@ -1002,7 +1013,7 @@ export function liveResources(
         description: "Live state for a discovery-relative, 0-based Balatro instance index.",
         mimeType: "text/markdown",
       },
-      read: (uri, variables) => {
+      read: (uri, variables, batch) => {
         const instanceIndex = variables.instance_index
         const section = variables.section
         if (
@@ -1020,18 +1031,18 @@ export function liveResources(
         if (definition === undefined) {
           throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Unknown live resource section")
         }
-        return readLiveResource(bridge, uri, Number(instanceIndex), definition.render)
+        return readLiveResource(bridge, uri, Number(instanceIndex), definition.render, batch)
       },
     },
   ]
 }
 
-/**
- * Opts the MCP server into live discovery: polls the registry and emits
- * `resources/list_changed` when the instance set changes. Standalone readers
- * use the returned discover function without any polling or notifications.
- */
-export function observeLiveInstances(server: McpServer, bridge: BridgeClient): DiscoverInstances {
+/** One observer per transport, not one per HTTP exchange. */
+export function observeLiveInstances(
+  bridge: BridgeClient,
+  notify: () => void,
+  onerror: (error: Error) => void,
+) {
   let previousInstances: string | undefined
   // onclose may close while a tick awaits, so the promise callbacks re-read this state.
   let discoveryState: "idle" | "refreshing" | "closed" = "idle"
@@ -1040,7 +1051,7 @@ export function observeLiveInstances(server: McpServer, bridge: BridgeClient): D
     const signature = instances.map(({ instance_id }) => instance_id).join("\n")
     if (discoveryState !== "closed") {
       if (previousInstances !== undefined && previousInstances !== signature) {
-        server.sendResourceListChanged()
+        notify()
       }
       previousInstances = signature
     }
@@ -1052,7 +1063,7 @@ export function observeLiveInstances(server: McpServer, bridge: BridgeClient): D
     await discover()
       .catch((error: unknown) => {
         if (discoveryState !== "closed") {
-          server.server.onerror?.(error instanceof Error ? error : new Error(String(error)))
+          onerror(error instanceof Error ? error : new Error(String(error)))
         }
       })
       .finally(() => {
@@ -1062,13 +1073,12 @@ export function observeLiveInstances(server: McpServer, bridge: BridgeClient): D
   // Registry heartbeats and expiry change template listings without SDK registrations.
   const discoveryTimer = setInterval(() => void refresh(), 1_000)
   discoveryTimer.unref()
-  const onclose = server.server.onclose
-  server.server.onclose = () => {
-    if (discoveryState === "closed") return
-    discoveryState = "closed"
-    clearInterval(discoveryTimer)
-    onclose?.()
-  }
   void refresh()
-  return discover
+  return {
+    discover,
+    close() {
+      discoveryState = "closed"
+      clearInterval(discoveryTimer)
+    },
+  }
 }

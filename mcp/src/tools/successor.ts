@@ -3,7 +3,6 @@ import { z } from "zod"
 
 import { BridgeError, type BridgeClient } from "../bridge/socket-client.js"
 import { sessionWarnings } from "../bridge/version.js"
-import { autoContextEnabled } from "../flags.js"
 import {
   GAME_PAUSED_WARNING,
   SUCCESSOR_UNAVAILABLE_WARNING,
@@ -27,8 +26,7 @@ export interface SuccessorOptions extends CommandResultOptions {
   pollMs?: number
   /**
    * Set false to skip every successor read: no pre-command snapshot for
-   * changed-card rules and no settle poll after the command. Callers that leave
-   * it unset keep the --no-auto-context flag and settle behavior.
+   * changed-card rules and no settle poll after the command.
    */
   successor?: boolean
 }
@@ -195,7 +193,6 @@ function commandMarkdown(data: Record<string, unknown>): string {
  * the next surface the mod reports as ready, and nothing when none arrives in
  * time. Launching with --no-auto-context drops that read entirely: the command
  * runs with no state read before it, no settle poll after it, and no next field.
- * Passing successor: false does the same for one call regardless of the flag.
  *
  * The target is resolved once, before anything is sent, and its private
  * identity then carries every read and write in the call: an instance starting
@@ -211,12 +208,7 @@ export async function commandWithSuccessor(
 ): Promise<CallToolResult> {
   return withBridgeErrors(
     async (warnings): Promise<{ data: Record<string, unknown>; next?: SuccessorSection }> => {
-      const rule =
-        options.successor === false
-          ? undefined
-          : autoContextEnabled()
-            ? SUCCESSOR_RULES[kind]
-            : undefined
+      const rule = options.successor === false ? undefined : SUCCESSOR_RULES[kind]
       const target = await bridge.resolveInstance(options.instanceIndex)
       await bridge.connect(target.instance)
       const instanceId = target.instance.instance_id

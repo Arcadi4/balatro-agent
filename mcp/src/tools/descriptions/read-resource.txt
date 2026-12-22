@@ -1,0 +1,8 @@
+Read one or more MCP resources in order. Use this if your client cannot read resources directly. A batch takes one snapshot per game and fails on the first unreadable URI.
+
+Start with balatro://instances. With multiple games, use balatro://instances/<index>/<section> (e.g. balatro://instances/0/turn). With one game, balatro://turn and other unscoped sections also work. Indices start at 0 and can change between calls.
+
+Live sections: turn, hand, jokers, consumables, deck, shop, booster, run, ante.
+References: balatro://decks, balatro://stakes, balatro://challenges, balatro://card_modifiers and its /enhancements, /seals, /editions, /stickers sections, balatro://cli.
+Wiki: balatro://wiki/index or balatro://wiki/<Title>. Use balatro_wiki_search to find titles.
+Saved analyses: postgame:// or postgame://<index>.

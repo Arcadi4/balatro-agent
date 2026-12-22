@@ -228,7 +228,7 @@ export interface GameAction<C extends string = string, S extends z.ZodType = z.Z
   /** Runs the action with no successor read, for the CLI. */
   execute(bridge: BridgeClient, raw: unknown): Promise<CallToolResult>
   /** Registers the MCP tool, which keeps the auto-context flag behavior. */
-  register(server: McpServer, bridge: BridgeClient): void
+  register(server: McpServer, bridge: BridgeClient, autoContext: boolean): void
 }
 
 function invokeAction<C extends string, S extends z.ZodType>(
@@ -241,7 +241,7 @@ function invokeAction<C extends string, S extends z.ZodType>(
   return commandWithSuccessor(bridge, config.command, invocation.args, {
     instanceIndex: invocation.instanceIndex,
     toMarkdown: invocation.toMarkdown,
-    ...(successor ? {} : { successor: false }),
+    successor,
   })
 }
 
@@ -267,7 +267,7 @@ function defineAction<const C extends string, S extends z.ZodType>(
     annotations: config.annotations,
     execute: async (bridge, raw) =>
       invokeAction(config, config.inputSchema.parse(raw), bridge, false),
-    register: (server, bridge) => {
+    register: (server, bridge, autoContext) => {
       // The SDK validates the call with this schema and hands the handler the
       // parsed output, so the handler must not parse the same input again.
       const inputSchema = config.inputSchema as ValidatedInputSchema<S>
@@ -280,7 +280,7 @@ function defineAction<const C extends string, S extends z.ZodType>(
           outputSchema: commandOutputSchema,
           annotations: config.annotations,
         },
-        async (input) => invokeAction(config, input, bridge, true),
+        async (input) => invokeAction(config, input, bridge, autoContext),
       )
     },
   }
@@ -518,6 +518,10 @@ export const gameActions = [
   }),
 ]
 
-export function registerActionTools(server: McpServer, bridge: BridgeClient): void {
-  for (const action of gameActions) action.register(server, bridge)
+export function registerActionTools(
+  server: McpServer,
+  bridge: BridgeClient,
+  autoContext: boolean,
+): void {
+  for (const action of gameActions) action.register(server, bridge, autoContext)
 }

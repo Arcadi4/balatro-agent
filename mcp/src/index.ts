@@ -5,17 +5,21 @@ import { serveStdio } from "@modelcontextprotocol/server/stdio"
 
 import packageJson from "../package.json"
 import { BridgeClient } from "./bridge/socket-client.js"
-import { autoContextEnabled } from "./flags.js"
+import { parseServerOptions, type ServerOptions } from "./flags.js"
+import { startHttpServer } from "./http.js"
 import { registerHandbookPrompt } from "./prompts/handbook.js"
-import { registerAllResources } from "./resources/index.js"
+import type { ResourceDefinition } from "./resources/catalog.js"
+import {
+  createResources,
+  observeLiveInstances,
+  registerAllResources,
+  registerResourceReadTool,
+} from "./resources/index.js"
 import { registerAllTools } from "./tools/index.js"
 
 const LIST_CACHE_HINT = { ttlMs: 60_000, cacheScope: "public" } as const
-
 const LIVE_LIST_CACHE_HINT = { ttlMs: 1_000, cacheScope: "public" } as const
 
-// The auto-context feed changes what an action result carries, so the client
-// instructions have to describe the mode the server actually runs in.
 const AUTO_CONTEXT_GUIDANCE =
   "After an action the response carries a '## Next' snapshot of the next decision surface, so prefer it over re-reading."
 const NO_AUTO_CONTEXT_GUIDANCE =
@@ -30,7 +34,11 @@ const INSTANCE_TARGETING_GUIDANCE =
   "With no live instances, requests return GAME_NOT_RUNNING. Read the target's turn resource before the first action " +
   "for its phase, round, legal actions, hand, jokers, and consumables. "
 
-function createServer(bridge: BridgeClient, autoContext: boolean): McpServer {
+function createServer(
+  bridge: BridgeClient,
+  resources: readonly ResourceDefinition[],
+  { autoContext, resourceTools }: ServerOptions,
+): McpServer {
   const server = new McpServer(
     {
       name: packageJson.name,
@@ -40,6 +48,9 @@ function createServer(bridge: BridgeClient, autoContext: boolean): McpServer {
     {
       instructions:
         INSTANCE_TARGETING_GUIDANCE +
+        (resourceTools
+          ? "Use balatro_read_resource if your client cannot read resources directly. "
+          : "") +
         (autoContext
           ? `${AUTO_CONTEXT_GUIDANCE} The snapshot's URIs already carry the instance_index it was read from, so follow them as written. `
           : `${NO_AUTO_CONTEXT_GUIDANCE} `) +
@@ -56,64 +67,56 @@ function createServer(bridge: BridgeClient, autoContext: boolean): McpServer {
     },
   )
 
-  registerAllTools(server, bridge)
-  registerAllResources(server, bridge)
+  registerAllTools(server, bridge, autoContext)
+  registerAllResources(server, resources)
+  if (resourceTools) registerResourceReadTool(server, resources)
   registerHandbookPrompt(server)
   return server
 }
 
+function reportError(error: Error): void {
+  process.stderr.write(`[balatro-mcp] ${error.message}\n`)
+}
+
 async function main(): Promise<void> {
+  const options = parseServerOptions()
   const bridge = new BridgeClient(packageJson.version)
-  const autoContext = autoContextEnabled()
-
-  const handle = serveStdio(() => createServer(bridge, autoContext), {
-    onerror: (error) => process.stderr.write(`[balatro-mcp] ${error.message}\n`),
-  })
-
-  // Shutdown is one-way: a trigger closes or joins the single cleanup, and never restarts it.
-  let lifecycle: "running" | "closing" | "closed" = "running"
-  let cleanup: Promise<void> | undefined
-
-  const closeServer = async (): Promise<void> => {
-    try {
-      await handle.close()
-    } finally {
-      // A failed transport close still releases bridge sessions; close is terminal either way.
-      try {
-        await bridge.dispose()
-      } finally {
-        lifecycle = "closed"
-      }
+  let notify: (() => void) | undefined
+  const observer = observeLiveInstances(bridge, () => notify?.(), reportError)
+  const resources = createResources(bridge, observer.discover)
+  const factory = () => createServer(bridge, resources, options)
+  const shutdown = Promise.withResolvers<void>()
+  try {
+    let handle: { close(): Promise<void> }
+    if (options.transport === "http") {
+      const http = startHttpServer(factory, options, reportError)
+      notify = http.resourcesChanged
+      handle = http
+      process.stderr.write(`[balatro-mcp] Listening at ${http.url.href} (Ctrl+C to stop)\n`)
+    } else {
+      handle = serveStdio(
+        () => {
+          const server = factory()
+          notify = () => server.sendResourceListChanged()
+          return server
+        },
+        { onerror: reportError },
+      )
+      process.stdin.once("end", shutdown.resolve)
     }
+    process.once("SIGINT", () => shutdown.resolve())
+    process.once("SIGTERM", () => shutdown.resolve())
+    await shutdown.promise
+    await handle.close()
+  } finally {
+    observer.close()
+    await bridge.dispose()
   }
-
-  // Signals and stdin EOF can race; every trigger joins the one cleanup and never closes twice.
-  const shutdown = (signal?: string): Promise<void> => {
-    switch (lifecycle) {
-      case "closed":
-        return Promise.resolve()
-      case "closing":
-        return cleanup ?? Promise.resolve()
-      case "running":
-        break
-    }
-    lifecycle = "closing"
-    if (signal) process.stderr.write(`[balatro-mcp] received ${signal}\n`)
-    cleanup = closeServer()
-    return cleanup
-  }
-
-  process.once("SIGINT", () => void shutdown("SIGINT"))
-  process.once("SIGTERM", () => void shutdown("SIGTERM"))
-  process.stdin.once("end", () => void shutdown())
 }
 
-if (Bun.argv.includes("--version")) {
-  console.log(`${packageJson.name} ${packageJson.version}`)
-} else {
-  main().catch((error: unknown) => {
-    const message = error instanceof Error ? (error.stack ?? error.message) : String(error)
-    process.stderr.write(`[balatro-mcp] fatal: ${message}\n`)
-    process.exitCode = 1
-  })
-}
+main().catch((error: unknown) => {
+  process.stderr.write(
+    `[balatro-mcp] fatal: ${error instanceof Error ? error.message : String(error)}\n`,
+  )
+  process.exitCode = 1
+})

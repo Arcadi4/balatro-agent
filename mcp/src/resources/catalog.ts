@@ -11,6 +11,16 @@ import type {
   ResourceTemplate,
 } from "@modelcontextprotocol/server"
 
+import type { BridgeInstance } from "../bridge/registry.js"
+import type { ToolWarning } from "../response.js"
+
+/** Scoped to one tool call. Neither discovery indices nor snapshots survive the batch. */
+export interface ResourceBatch {
+  instances?: BridgeInstance[]
+  states: Map<string, Record<string, unknown>>
+  warnings: Map<string, ToolWarning>
+}
+
 /**
  * One resource the server exposes, independent of the MCP server instance.
  *
@@ -25,6 +35,7 @@ export interface ResourceDefinition {
   read(
     uri: URL,
     variables: Record<string, string | string[]>,
+    batch?: ResourceBatch,
   ): ReadResourceResult | Promise<ReadResourceResult>
 }
 
@@ -56,6 +67,7 @@ export function registerResourceDefinition(
 export async function readResource(
   resources: readonly ResourceDefinition[],
   input: string,
+  batch?: ResourceBatch,
 ): Promise<ReadResourceResult> {
   let uri: URL
   try {
@@ -69,12 +81,12 @@ export async function readResource(
 
   const canonical = uri.toString()
   for (const definition of resources) {
-    if (definition.uri === canonical) return definition.read(uri, {})
+    if (definition.uri === canonical) return definition.read(uri, {}, batch)
   }
   for (const definition of resources) {
     if (typeof definition.uri === "string") continue
     const variables = definition.uri.uriTemplate.match(canonical)
-    if (variables) return definition.read(uri, variables)
+    if (variables) return definition.read(uri, variables, batch)
   }
   throw new ResourceNotFoundError(input)
 }
